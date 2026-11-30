@@ -582,6 +582,7 @@
   "collect.dialog.log.started": "Сбор начат. VeraCrypt: {install}.",
   "collect.dialog.log.stopping": "Остановлюсь, как только текущий шаг можно будет бросить…",
   "collect.dialog.log.skipped": "пропущен: {error}",
+  "collect.dialog.log.took": "заняло {time}",
   "collect.dialog.log.error": "ошибка: {error}",
   "collect.dialog.log.metadata": "метаданные NTFS: {size}",
   "collect.dialog.log.slack": {

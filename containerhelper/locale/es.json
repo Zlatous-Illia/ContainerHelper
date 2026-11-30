@@ -572,6 +572,7 @@
   "collect.dialog.log.started": "Recopilación iniciada. VeraCrypt: {install}.",
   "collect.dialog.log.stopping": "Deteniendo en cuanto se pueda abandonar el paso actual…",
   "collect.dialog.log.skipped": "omitido: {error}",
+  "collect.dialog.log.took": "duró {time}",
   "collect.dialog.log.error": "error: {error}",
   "collect.dialog.log.metadata": "metadatos NTFS: {size}",
   "collect.dialog.log.slack": {
