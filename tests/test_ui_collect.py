@@ -314,6 +314,37 @@ class RunTests(DialogFixture):
         self.assertLess(dialog.progress.value(), dialog.progress.maximum())
         self.drain(dialog)
 
+    def test_a_run_locks_its_scope_and_cannot_start_twice(self):
+        """A scope click mid-run enabled Start, and a second run began.
+
+        The run is not drained before the checks: its end comes through the
+        event queue, so until then the dialog is running.
+        """
+        dialog = self.running_dialog()
+        dialog._start()
+        thread = dialog._thread
+        maximum = dialog.progress.maximum()
+
+        self.assertFalse(dialog.scope_group.isEnabled())
+        self.assertFalse(dialog.workdir_button.isEnabled())
+        dialog.want_ntfs.setChecked(False)
+        self.assertFalse(dialog.start_button.isEnabled())
+        self.assertEqual(dialog.progress.maximum(), maximum)
+        dialog._start()
+        self.assertIs(dialog._thread, thread)
+
+        dialog.want_ntfs.setChecked(True)
+        self.drain(dialog)
+        self.assertTrue(dialog.scope_group.isEnabled())
+        self.assertTrue(dialog.workdir_button.isEnabled())
+
+    def test_start_stays_off_after_a_run_with_nothing_left_to_plan(self):
+        dialog = self.running_dialog()
+        dialog._start()
+        dialog._scope_steps = ()
+        self.drain(dialog)
+        self.assertFalse(dialog.start_button.isEnabled())
+
     def test_the_note_says_where_the_numbers_came_from(self):
         dialog = self.running_dialog()
         measured = []

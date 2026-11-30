@@ -1207,6 +1207,13 @@ cutting VeraCrypt off in the middle would mean leaving a mounted volume and a
 terabyte file. The steps run in a separate thread, otherwise the window would
 freeze solid and there would be nothing to press Stop with.
 
+While a run goes, everything it was built from is locked: the VeraCrypt
+choice, the working folder and the whole scope. The scope was once left open,
+and a click on a check box rebuilt the plan, reset the bar and enabled Start —
+a second collection could start on top of the running one. A new working
+folder mid-run would also move the disk that the running collection's space
+guard reads.
+
 ### Automatic collection of copy slack
 
 The same engine can create and mount a container — what remained was to teach

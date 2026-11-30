@@ -774,6 +774,9 @@ class CollectDialog(QDialog):
             bool(self._filesets) and self.want_slack.isChecked()
         )
 
+        if self.running():
+            # The bar and Start belong to the run until it ends.
+            return
         self.progress.setMaximum(max(self._plan_weight(steps) // MIB, 1))
         self.progress.setValue(0)
         self.start_button.setEnabled(bool(steps) and self._supported)
@@ -880,6 +883,8 @@ class CollectDialog(QDialog):
     # --- collection run ----------------------------------------------------
 
     def _start(self) -> None:
+        if self.running():
+            return
         if self._install is None:
             self.report_error(tr("collect.dialog.install.missing"), _not_found())
             return
@@ -947,10 +952,22 @@ class CollectDialog(QDialog):
         self._thread.start()
 
     def _set_running(self, running: bool) -> None:
-        self.start_button.setEnabled(not running)
+        """Lock everything a run is built from while it goes.
+
+        The scope and the working folder too: a click on a scope check box
+        rebuilt the plan, reset the bar and enabled Start, and a second
+        collection could start on top of the running one. A new working
+        folder would also move the disk the space guard of the running
+        collection reads.
+        """
+        self.start_button.setEnabled(
+            not running and bool(self._scope_steps) and self._supported
+        )
         self.stop_button.setEnabled(running)
         self.install_button.setEnabled(not running)
         self.elevate_button.setEnabled(not running)
+        self.workdir_button.setEnabled(not running)
+        self.scope_group.setEnabled(not running)
 
     def _stop(self) -> None:
         if self._worker is not None:
