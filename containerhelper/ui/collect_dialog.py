@@ -35,17 +35,22 @@ from PySide6.QtWidgets import (
 )
 
 from ..collect import (
+    INITIAL_RATE_BYTES,
+    PHASE_WRITE,
+    PHASES,
     Collector,
     Progress,
     Step,
     StepResult,
     free_space,
+    phase_share,
+    phase_weights,
     plan,
     required_bytes,
     slack_plan,
     slack_step,
     total_bytes,
-    weight_bytes,
+    written_bytes,
 )
 from ..elevation import is_admin, relaunch_as_admin
 from ..fileset import FileSet
@@ -104,12 +109,14 @@ MIN_CONTENT_WIDTH = 640
 #: boxes themselves.
 NOTE_INDENT = 20
 
-#: How often the window repaints the clock on its own, in milliseconds. Time
-#: used to move only together with progress, and progress comes from the
-#: step: during a full format and during mounting there is none at all, and
-#: the clock stood still for minutes — the only sign that the program was
-#: alive froze exactly when it was needed.
-CLOCK_INTERVAL = 1000
+#: How often the window repaints the clock and the bar on its own, in
+#: milliseconds. Time used to move only together with progress, and progress
+#: comes from the step: during a full format and during mounting there is
+#: none at all, and the clock stood still for minutes — the only sign that the
+#: program was alive froze exactly when it was needed. A quarter of a second,
+#: not a whole one: the bar goes by time through those phases, and moving once
+#: a second it moves in jerks.
+CLOCK_INTERVAL = 250
 
 ModelProvider = Callable[[], "tuple[MetadataModel, CopySlackModel]"]
 SafetyProvider = Callable[[], SafetyModel]
@@ -260,13 +267,25 @@ class CollectDialog(QDialog):
         #: The window was asked to close mid-collection: it closes when the
         #: step ends.
         self._closing = False
-        #: Step weights and their running sum — the denominator and the
-        #: reference points for the progress bar.
+        #: Step weights, their phases and their running sum — the denominator
+        #: and the reference points for the progress bar.
         self._weights: list[int] = []
+        self._phases: list[dict[str, int]] = []
         self._before: list[int] = [0]
         self._total_weight = 0
+        #: How fast the run goes, in bytes of weight per second, measured at
+        #: phase boundaries — never from the bar, which partly guesses. Both
+        #: the remaining time and the pace of the bar through silent phases
+        #: come from it. Skipped steps take no time, and their weight is kept
+        #: out of the rate.
+        self._rate = float(INITIAL_RATE_BYTES)
+        self._skipped_weight = 0
         self._started = 0.0
+        self._step_started = 0.0
         self._index = 0
+        #: The furthest phase the current step has entered, by its place in
+        #: PHASES; -1 before the first.
+        self._entered = -1
         #: What is running now and since which second. The phase is kept
         #: apart from the detail: "writing files" lasts for minutes, while the
         #: number of bytes written changes ten times a second, and the phase
@@ -274,15 +293,17 @@ class CollectDialog(QDialog):
         self._phase = ""
         self._detail = ""
         self._phase_started = 0.0
-        #: The largest share of the current step reached. The bar has no
-        #: right to move backwards.
-        self._share = 0.0
+        #: The share of the write done, as the step last reported it.
+        self._write_share = 0.0
+        #: The largest weight done reached. The bar has no right to move
+        #: backwards.
+        self._done = 0
 
         #: The window's clock. It runs on its own, not from progress: see
         #: CLOCK_INTERVAL.
         self._clock = QTimer(self)
         self._clock.setInterval(CLOCK_INTERVAL)
-        self._clock.timeout.connect(self._show_progress)
+        self._clock.timeout.connect(self._tick)
 
         #: Replaceable handlers: a modal window in the middle of the logic
         #: cannot be closed from a test, and an elevated restart cannot be
@@ -753,6 +774,9 @@ class CollectDialog(QDialog):
             bool(self._filesets) and self.want_slack.isChecked()
         )
 
+        if self.running():
+            # The bar and Start belong to the run until it ends.
+            return
         self.progress.setMaximum(max(self._plan_weight(steps) // MIB, 1))
         self.progress.setValue(0)
         self.start_button.setEnabled(bool(steps) and self._supported)
@@ -848,7 +872,7 @@ class CollectDialog(QDialog):
         text = tr(
             "collect.dialog.scope.summary",
             count=len(steps),
-            weight=fmt_with_unit(self._plan_weight(steps), UNIT_AUTO),
+            weight=fmt_with_unit(written_bytes(steps, ntfs), UNIT_AUTO),
             peak=fmt_with_unit(peak, UNIT_AUTO),
         )
         short = [step for step in steps if required_bytes(step, ntfs) > free]
@@ -859,6 +883,8 @@ class CollectDialog(QDialog):
     # --- collection run ----------------------------------------------------
 
     def _start(self) -> None:
+        if self.running():
+            return
         if self._install is None:
             self.report_error(tr("collect.dialog.install.missing"), _not_found())
             return
@@ -871,13 +897,12 @@ class CollectDialog(QDialog):
 
         steps = self.steps()
         ntfs, _slack = self.current_models()
-        weight = total_bytes(steps, ntfs)
         if not self.confirm(
             tr("collect.dialog.start.confirm.title"),
             tr(
                 "collect.dialog.start.confirm",
                 count=len(steps),
-                weight=fmt_with_unit(weight, UNIT_AUTO),
+                weight=fmt_with_unit(written_bytes(steps, ntfs), UNIT_AUTO),
             ),
         ):
             return
@@ -886,13 +911,19 @@ class CollectDialog(QDialog):
         self._failed = 0
         self._skipped = 0
         self.log.clear()
-        self._weights = [weight_bytes(step, ntfs) for step in steps]
+        self._phases = [phase_weights(step, ntfs) for step in steps]
+        self._weights = [sum(phases.values()) for phases in self._phases]
         self._before = [0]
         for value in self._weights:
             self._before.append(self._before[-1] + value)
         self._total_weight = self._before[-1]
         self.progress.setMaximum(max(self._total_weight // MIB, 1))
         self.progress.setValue(0)
+        self._index = 0
+        self._entered = -1
+        self._done = 0
+        self._rate = float(INITIAL_RATE_BYTES)
+        self._skipped_weight = 0
         self._started = time.monotonic()
         self._set_phase("collect.dialog.phase.prepare")
         self._clock.start()
@@ -921,10 +952,22 @@ class CollectDialog(QDialog):
         self._thread.start()
 
     def _set_running(self, running: bool) -> None:
-        self.start_button.setEnabled(not running)
+        """Lock everything a run is built from while it goes.
+
+        The scope and the working folder too: a click on a scope check box
+        rebuilt the plan, reset the bar and enabled Start, and a second
+        collection could start on top of the running one. A new working
+        folder would also move the disk the space guard of the running
+        collection reads.
+        """
+        self.start_button.setEnabled(
+            not running and bool(self._scope_steps) and self._supported
+        )
         self.stop_button.setEnabled(running)
         self.install_button.setEnabled(not running)
         self.elevate_button.setEnabled(not running)
+        self.workdir_button.setEnabled(not running)
+        self.scope_group.setEnabled(not running)
 
     def _stop(self) -> None:
         if self._worker is not None:
@@ -934,15 +977,23 @@ class CollectDialog(QDialog):
 
     def _on_step_started(self, index: int, title: str) -> None:
         self._index = index
-        self._share = 0.0
+        self._write_share = 0.0
+        self._entered = -1
+        self._step_started = time.monotonic()
         self._set_phase("collect.dialog.phase.step")
-        self._advance(index, 0.0)
+        self._advance()
         self._say(f"[{index + 1}/{len(self._weights)}] {title}")
 
     def _on_step_progress(self, index: int, progress: Progress) -> None:
         self._index = index
-        self._advance(index, progress.share)
+        if progress.phase == PHASE_WRITE:
+            self._write_share = progress.share
         self._set_phase(progress.phase, progress.detail)
+        self._advance()
+        self._show_progress()
+
+    def _tick(self) -> None:
+        self._advance()
         self._show_progress()
 
     def _set_phase(self, phase: str, detail: str = "") -> None:
@@ -956,33 +1007,91 @@ class CollectDialog(QDialog):
         if phase != self._phase:
             self._phase = phase
             self._phase_started = time.monotonic()
+            if phase in PHASES:
+                position = PHASES.index(phase)
+                self._pass_over(position)
+                self._entered = max(self._entered, position)
+                self._measure_rate(self._reached(self._index))
         self._detail = detail
 
-    def _advance(self, index: int, share: float) -> None:
-        """The bar is the share of weight done out of the whole plan's weight.
+    def _pass_over(self, position: int) -> None:
+        """Keep the weight of phases the step jumped over out of the pace.
 
-        The step's share is computed by Progress itself, with the same weight
-        the plan is weighed by: bytes written plus an allowance for creating
-        the files.
-
-        The share is kept at the largest reached in the step, and here is why.
-        Outside writing it is zero — how many bytes VeraCrypt laid down while
-        creating the container is not visible from outside — and after
-        writing come four more phases: verification, remount, left-space
-        measurement, cleanup. If we did not keep what was reached, the bar
-        would roll back to the start of the step on each of them.
+        A failed step goes straight to cleanup, and the bar counts what it
+        skipped as done — but no time was spent on it, and counted into the
+        pace it would make every later guess too fast: a 4 GiB file set that
+        failed at mounting would add 4 GiB of work never done.
         """
-        if index >= len(self._before) - 1:
+        if self._index >= len(self._phases):
             return
-        self._share = max(self._share, share)
-        done = self._before[index] + int(self._weights[index] * self._share)
-        self.progress.setValue(min(done // MIB, self.progress.maximum()))
+        self._skipped_weight += sum(
+            weight
+            for phase, weight in self._phases[self._index].items()
+            if self._entered < PHASES.index(phase) < position
+        )
+
+    def _reached(self, index: int) -> int:
+        """Weight done for certain when the current phase of step `index`
+        began: the steps before it and the step's own phases before this one.
+
+        By the order of PHASES, not by which phases were reported: a failed
+        step goes straight to cleanup, and what it skipped will not be
+        waited for.
+        """
+        if index >= len(self._phases):
+            return self._total_weight
+        done = self._before[index]
+        if self._phase not in PHASES:
+            return done
+        position = PHASES.index(self._phase)
+        return done + sum(
+            weight
+            for phase, weight in self._phases[index].items()
+            if PHASES.index(phase) < position
+        )
+
+    def _measure_rate(self, reached: int) -> None:
+        """The run's pace: weight done for certain over the time it took."""
+        seconds = time.monotonic() - self._started
+        worked = reached - self._skipped_weight
+        if seconds > 0 and worked > 0:
+            self._rate = worked / seconds
+
+    def _advance(self) -> None:
+        """The bar is the weight done out of the whole plan's weight.
+
+        Phases already over count whole. The current one counts in part: the
+        write by what the step reports — bytes written plus an allowance for
+        the files, the same weight the plan is weighed by — and every other
+        phase by time, at the run's own pace (`phase_share`). Those phases
+        report nothing: how far VeraCrypt has got in creating or mounting a
+        container is not visible from outside, and with a zero share there the
+        bar stood still through every empty volume and then jumped.
+
+        The bar keeps the largest value reached: a phase that went by time
+        may end before its guess did, and the bar must not roll back.
+        """
+        index = self._index
+        if index >= len(self._phases):
+            return
+        done = self._reached(index)
+        weight = self._phases[index].get(self._phase, 0)
+        if self._phase == PHASE_WRITE:
+            done += int(weight * self._write_share)
+        elif weight:
+            seconds = time.monotonic() - self._phase_started
+            # A byte short of the whole: on a long phase the share rounds to
+            # exactly one in floating point.
+            guess = int(weight * phase_share(seconds, weight, self._rate))
+            done += min(guess, weight - 1)
+        self._done = max(self._done, min(done, self._before[index + 1]))
+        self.progress.setValue(min(self._done // MIB, self.progress.maximum()))
 
     def _show_progress(self) -> None:
         """Build the line under the bar from what is known right now.
 
         Takes nothing and is called from anywhere — both from the step's
-        progress and from the once-a-second timer: otherwise the clock would
+        progress and from the clock timer: otherwise the clock would
         move only when the step reports on itself, and it is silent exactly in
         the longest places.
         """
@@ -999,23 +1108,37 @@ class CollectDialog(QDialog):
             )
         elapsed = now - self._started
         parts.append(tr("collect.dialog.status.elapsed", time=_clock(elapsed)))
-        done = self.progress.value()
-        total = self.progress.maximum()
-        if done > total * ETA_AFTER_PERCENT // 100 and done:
-            parts.append(
-                tr(
-                    "collect.dialog.status.left",
-                    time=_clock(elapsed * (total - done) / done),
-                )
-            )
+        # By the measured pace, not by elapsed time over the bar: the bar
+        # partly guesses, and skipped steps fill it without taking a second.
+        worked = self._done - self._skipped_weight
+        if worked > self._total_weight * ETA_AFTER_PERCENT // 100:
+            left = (self._total_weight - self._done) / self._rate
+            parts.append(tr("collect.dialog.status.left", time=_clock(left)))
         self.progress_label.setText(" · ".join(parts))
 
     def _on_step_finished(self, result: StepResult) -> None:
-        self._advance(self._index, 1.0)
+        index = self._index
+        if index < len(self._weights):
+            self._done = max(self._done, self._before[index + 1])
+            self.progress.setValue(min(self._done // MIB, self.progress.maximum()))
         if result.skipped:
             self._skipped += 1
+            if index < len(self._weights):
+                self._skipped_weight += self._weights[index]
             self._say("    " + tr("collect.dialog.log.skipped", error=result.error))
             return
+        self._pass_over(len(PHASES))
+        self._entered = len(PHASES)
+        self._measure_rate(self._before[min(index + 1, len(self._weights))])
+        # How long the step took — what the bar's weights and the remaining
+        # time are to be checked against on a real run.
+        self._say(
+            "    "
+            + tr(
+                "collect.dialog.log.took",
+                time=_clock(time.monotonic() - self._step_started),
+            )
+        )
         if result.measurement is not None:
             # The measurement goes out even when the self-check fails: it is
             # real, and the second of the pair is precisely the ordinary

@@ -563,6 +563,7 @@
   "collect.dialog.log.started": "采集已开始。VeraCrypt：{install}。",
   "collect.dialog.log.stopping": "当前步骤一旦可以放弃就停止…",
   "collect.dialog.log.skipped": "已跳过：{error}",
+  "collect.dialog.log.took": "用时 {time}",
   "collect.dialog.log.error": "错误：{error}",
   "collect.dialog.log.metadata": "NTFS 元数据：{size}",
   "collect.dialog.log.slack": {

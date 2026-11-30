@@ -17,6 +17,7 @@ from containerhelper.collect import (
     PHASE_REMOUNT,
     PHASE_VERIFY,
     PHASE_WRITE,
+    CALL_WEIGHT_BYTES,
     FILE_WEIGHT_BYTES,
     SLACK_CUSHION_MIB,
     SPACE_MARGIN_BYTES,
@@ -25,11 +26,14 @@ from containerhelper.collect import (
     Step,
     disk_bytes,
     measure,
+    phase_share,
+    phase_weights,
     required_bytes,
     slack_plan,
     slack_step,
     total_bytes,
     weight_bytes,
+    written_bytes,
 )
 from containerhelper.factory import factory_data
 from containerhelper.fileset import KIB, FileSet, Group
@@ -132,7 +136,10 @@ class SpaceTests(unittest.TestCase):
 
     def test_a_full_format_costs_the_whole_container(self):
         step = Step(1024, dynamic=False, quick=False)
-        self.assertEqual(weight_bytes(step), 1024 * MIB)
+        self.assertEqual(disk_bytes(step), 1024 * MIB)
+        self.assertEqual(
+            phase_weights(step)[PHASE_CREATE], CALL_WEIGHT_BYTES + 1024 * MIB
+        )
         self.assertGreater(required_bytes(step), 1024 * MIB)
 
     def test_a_slack_step_costs_its_payload_as_well(self):
@@ -156,14 +163,59 @@ class SpaceTests(unittest.TestCase):
         many = FileSet("many", "many", (Group(10_000, KIB),))
         step = Step(200, fileset=many)
         self.assertEqual(
-            weight_bytes(step) - disk_bytes(step),
-            FILE_WEIGHT_BYTES * many.file_count,
+            phase_weights(step)[PHASE_WRITE],
+            many.alloc_bytes(4096) + FILE_WEIGHT_BYTES * many.file_count,
         )
         self.assertEqual(required_bytes(step), disk_bytes(step) + SPACE_MARGIN_BYTES)
 
-    def test_an_empty_volume_step_weighs_exactly_what_it_writes(self):
+    def test_an_empty_volume_step_weighs_its_calls_and_its_metadata(self):
+        """Three VeraCrypt calls around a couple of megabytes.
+
+        Weighed by bytes alone, a 512 MiB volume was next to nothing, and the
+        bar jumped over a row of them and then stood still.
+        """
         step = Step(2048)
-        self.assertEqual(weight_bytes(step), disk_bytes(step))
+        weights = phase_weights(step)
+        self.assertEqual(list(weights), [PHASE_CREATE, PHASE_MOUNT, PHASE_CLEANUP])
+        self.assertEqual(weight_bytes(step), disk_bytes(step) + 3 * CALL_WEIGHT_BYTES)
+
+    def test_a_slack_step_weighs_five_calls(self):
+        """Create, mount, unmount and mount again, clean up."""
+        step = Step(200, fileset=FAT_SET)
+        weights = phase_weights(step)
+        self.assertEqual(weights[PHASE_REMOUNT], 2 * CALL_WEIGHT_BYTES)
+        self.assertEqual(
+            weight_bytes(step),
+            disk_bytes(step)
+            + 5 * CALL_WEIGHT_BYTES
+            + FILE_WEIGHT_BYTES * FAT_SET.file_count,
+        )
+
+    def test_a_person_is_told_the_bytes_not_the_weight(self):
+        """«About 7 GiB to write» for empty volumes would lie about the disk."""
+        steps = [Step(1024), Step(2048, fileset=TINY_SET)]
+        self.assertEqual(written_bytes(steps), sum(disk_bytes(s) for s in steps))
+        self.assertLess(written_bytes(steps), total_bytes(steps))
+
+
+class PhaseShareTests(unittest.TestCase):
+    """A phase that reports nothing goes by time."""
+
+    def test_nothing_is_done_at_the_start(self):
+        self.assertEqual(phase_share(0, MIB, MIB), 0.0)
+
+    def test_the_expected_time_gives_nearly_two_thirds(self):
+        self.assertAlmostEqual(phase_share(2.0, 2 * MIB, MIB), 0.632, places=3)
+
+    def test_a_long_phase_still_moves_but_never_ends(self):
+        """An unmount refused and retried for half a minute."""
+        shares = [phase_share(seconds, MIB, MIB) for seconds in (1, 5, 10, 30)]
+        self.assertEqual(shares, sorted(shares))
+        self.assertLess(shares[-1], 1.0)
+
+    def test_a_weightless_phase_or_unknown_pace_counts_nothing(self):
+        self.assertEqual(phase_share(5, 0, MIB), 0.0)
+        self.assertEqual(phase_share(5, MIB, 0), 0.0)
 
 
 class ProgressShareTests(unittest.TestCase):

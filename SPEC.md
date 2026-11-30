@@ -1207,6 +1207,13 @@ cutting VeraCrypt off in the middle would mean leaving a mounted volume and a
 terabyte file. The steps run in a separate thread, otherwise the window would
 freeze solid and there would be nothing to press Stop with.
 
+While a run goes, everything it was built from is locked: the VeraCrypt
+choice, the working folder and the whole scope. The scope was once left open,
+and a click on a check box rebuilt the plan, reset the bar and enabled Start —
+a second collection could start on top of the running one. A new working
+folder mid-run would also move the disk that the running collection's space
+guard reads.
+
 ### Automatic collection of copy slack
 
 The same engine can create and mount a container — what remained was to teach
@@ -1390,23 +1397,50 @@ differ too much: an empty terabyte volume is measured in seconds, while a
 four-gigabyte file set takes minutes to write, and a bar creeping forward in
 equal shares would lie several times over.
 
-The step weight is what will land on the disk, plus 64 KiB per file in the
-file set. The correction is needed because time does not rest on bytes alone:
-ten thousand one-kilobyte files take 39 MiB, yet creating them takes longer
-than writing those 39 MiB — the cost there is in MFT records and in the
-directory index. The value is rough and deliberately lives only in the bar:
-**it is never added to the required space**, otherwise steps would be skipped
-where they fit perfectly well. For the same reason the space margin is not part
-of the weight — it is about caution, not about work.
+The step weight is laid out by phase (`phase_weights`). Creation weighs what
+it lays down on the disk — the metadata, or the whole container under a full
+format; the write weighs the file set plus 64 KiB per file; and every
+VeraCrypt call — create, mount, each half of the remount, cleanup — weighs
+256 MiB on top. Both corrections are needed because time does not rest on
+bytes alone. Ten thousand one-kilobyte files take 39 MiB, yet creating them
+takes longer than writing those 39 MiB — the cost there is in MFT records and
+in the directory index. And an empty volume is mostly calls: the first real run
+measured twenty-two sizes in 3 minutes 10 seconds, about nine seconds a step,
+while a 512 MiB volume lays down a couple of megabytes. Weighed by bytes alone
+such a step was nothing, and the bar jumped over a row of them and then stood
+still. Both values are rough and deliberately live only in the bar: **they are
+never added to the required space**, otherwise steps would be skipped where
+they fit perfectly well. For the same reason the space margin is not part of
+the weight — it is about caution, not about work. Nor is the weight what a
+person is told to expect on the disk: the plan's summary and the start
+confirmation name the bytes that land there (`written_bytes`).
 
-The share within a step is computed with the same weight: bytes written and
-files created are added together. Taken separately, both lie — a bar by bytes
-stands still on a file set of small files (their logical size is four times
-smaller than the cluster-rounded one: 1 KiB files in 4 KiB clusters), a bar by
-files stands still on a single large file. Outside writing the share is zero:
-how many bytes VeraCrypt has already laid down while creating the container is
-not visible from outside, and making it up with the bar is not worth it.
-Instead the phase is named in words, and during writing both the number of
+Within a step, phases already over count whole — by their order, not by which
+were reported: a failed step jumps straight to cleanup, and what it skipped is
+not waited for. The write counts by what the step reports, with the same
+weight: bytes written and files created are added together. Taken separately,
+both lie — a bar by bytes stands still on a file set of small files (their
+logical size is four times smaller than the cluster-rounded one: 1 KiB files in
+4 KiB clusters), a bar by files stands still on a single large file.
+
+**Every other phase goes by time.** How far VeraCrypt has got in creating or
+mounting a container is not visible from outside, and with a zero share there
+the bar stood still through every empty volume, then jumped at the step's end.
+The phase is expected to take its weight over the run's pace, and the share
+approaches the whole without reaching it (`phase_share`: nearly two thirds at
+the expected time, then ever slower). So the bar moves while VeraCrypt works
+out of sight, never claims a phase over before it is, and does not stop dead on
+one that runs long — an unmount refused and retried for half a minute. The bar
+keeps the largest value reached: a phase that ends before its guess makes it
+jump forward, never back.
+
+**The pace is measured, not guessed**: weight done for certain at a phase
+boundary over the time since the start. The bar's own value is not used — it
+partly guesses — and the weight of skipped steps is kept out, since they fill
+the bar without taking a second. Until the first phase ends the pace is
+96 MiB of weight a second: three calls of an empty step in about nine seconds.
+
+The phase is also named in words, and during writing both the number of
 finished files and the volume written are visible:
 
 ```
@@ -1417,9 +1451,16 @@ finished files and the volume written are visible:
 (In English: "[3/12] writing files, files 312 of 551, 1.203 GiB of 4.000 GiB ·
 phase 1:12 · elapsed 2:41 · about 4:10 left".)
 
-The estimate of the time left appears once more than five percent of the way
-is done: before that, the speed is measured over the first seconds of
-container creation and is off several times over.
+The estimate of the time left is the weight not yet done over the measured
+pace. Before, it was elapsed time scaled by the bar, and the bar stood still
+through the empty volumes: their seconds counted, their work did not, and the
+estimate came out several times too long. It appears once more than five
+percent of the way is done: before that, the pace rests on the first seconds
+of container creation and is off several times over.
+
+Each step's log ends with how long it took. Both corrections and the starting
+pace come from one run with one disk; the step times are what they are
+checked against on the next real run.
 
 Progress goes to the window no more than ten times a second. Without this, a
 file set of ten thousand files would send ten thousand signals across the
@@ -1434,11 +1475,13 @@ the bytes creep unnoticeably. That is why `generate` now reports writing not
 only at a file boundary but after every chunk written — at the same place where
 cancellation and the host's free space are checked.
 
-**The clock runs by itself, once a second, not together with progress.**
-Progress comes from the step, and during container creation, full format and
-mounting there is none at all — so the time froze for minutes exactly when the
-only sign that the program was alive was needed. The window's timer redraws
-the line regardless of whether the step has said anything at all.
+**The clock runs by itself, four times a second, not together with
+progress.** Progress comes from the step, and during container creation, full
+format and mounting there is none at all — so the time froze for minutes
+exactly when the only sign that the program was alive was needed. The window's
+timer redraws the line and moves the bar regardless of whether the step has
+said anything at all; four times, not once, because once a second the bar
+moves in jerks.
 
 **The phase has its own clock**, separate from the overall one. They show
 different things: the overall clock how long the collection has been running,
@@ -1449,8 +1492,9 @@ changes ten times a second, and the phase clock would reset along with it.
 
 Container creation itself is not measured by progress and cannot be: the
 container file gets its full size at once — VeraCrypt creates it sparse — and
-`st_size` does not grow while it works. No share can be derived from this; it
-is more honest to name the phase in words and show how long it has lasted.
+`st_size` does not grow while it works. No share can be derived from this,
+which is why the phase goes by time (see above), is named in words and shows
+how long it has lasted.
 
 **Cancellation** now reaches inside a step as well: writing a file set stops at
 once, and the unfinished part is thrown away together with the container

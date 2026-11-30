@@ -17,7 +17,17 @@ _settings_dir = tempfile.mkdtemp(prefix="containerhelper-settings-")
 QSettings.setDefaultFormat(QSettings.IniFormat)
 QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, _settings_dir)
 
-from containerhelper.collect import SELF_CHECK_MIB, Collector, Step  # noqa: E402
+from containerhelper.collect import (  # noqa: E402
+    PHASE_CLEANUP,
+    PHASE_CREATE,
+    PHASE_MOUNT,
+    PHASE_WRITE,
+    SELF_CHECK_MIB,
+    Collector,
+    Progress,
+    Step,
+)
+from containerhelper.model import MIB  # noqa: E402
 from containerhelper.records import Record  # noqa: E402
 from containerhelper.veracrypt import VeraCrypt, install_at  # noqa: E402
 from containerhelper.ui.app import MainWindow  # noqa: E402
@@ -288,6 +298,53 @@ class RunTests(DialogFixture):
         self.assertEqual(dialog.progress.value(), dialog.progress.maximum())
         self.assertIn("Готово", dialog.log.toPlainText())
 
+    def test_a_second_run_starts_the_bar_from_zero(self):
+        """The step number of the last run must not carry over.
+
+        The clock ticks before the first step reports, and an old index would
+        put the bar near the end of the new run and keep it there.
+        """
+        dialog = self.running_dialog()
+        dialog._start()
+        self.drain(dialog)
+        self.assertGreater(dialog._index, 0)
+        dialog._start()
+        self.assertEqual(dialog._index, 0)
+        dialog._tick()
+        self.assertLess(dialog.progress.value(), dialog.progress.maximum())
+        self.drain(dialog)
+
+    def test_a_run_locks_its_scope_and_cannot_start_twice(self):
+        """A scope click mid-run enabled Start, and a second run began.
+
+        The run is not drained before the checks: its end comes through the
+        event queue, so until then the dialog is running.
+        """
+        dialog = self.running_dialog()
+        dialog._start()
+        thread = dialog._thread
+        maximum = dialog.progress.maximum()
+
+        self.assertFalse(dialog.scope_group.isEnabled())
+        self.assertFalse(dialog.workdir_button.isEnabled())
+        dialog.want_ntfs.setChecked(False)
+        self.assertFalse(dialog.start_button.isEnabled())
+        self.assertEqual(dialog.progress.maximum(), maximum)
+        dialog._start()
+        self.assertIs(dialog._thread, thread)
+
+        dialog.want_ntfs.setChecked(True)
+        self.drain(dialog)
+        self.assertTrue(dialog.scope_group.isEnabled())
+        self.assertTrue(dialog.workdir_button.isEnabled())
+
+    def test_start_stays_off_after_a_run_with_nothing_left_to_plan(self):
+        dialog = self.running_dialog()
+        dialog._start()
+        dialog._scope_steps = ()
+        self.drain(dialog)
+        self.assertFalse(dialog.start_button.isEnabled())
+
     def test_the_note_says_where_the_numbers_came_from(self):
         dialog = self.running_dialog()
         measured = []
@@ -423,6 +480,121 @@ class ClockTests(DialogFixture):
         dialog._on_done("")
         self.assertFalse(dialog._clock.isActive())
         self.assertEqual(dialog.progress_label.text(), "")
+
+
+
+class ProgressBarTests(DialogFixture):
+    """The bar moves inside a step, not only when a step ends.
+
+    Creating, mounting and unmounting report nothing, and with a zero share
+    there the bar stood still through every empty volume and then jumped.
+    """
+
+    def running(self):
+        dialog = self.dialog()
+        dialog._phases = [
+            {PHASE_CREATE: 100 * MIB, PHASE_MOUNT: 100 * MIB, PHASE_CLEANUP: 100 * MIB},
+            {
+                PHASE_CREATE: 100 * MIB,
+                PHASE_MOUNT: 100 * MIB,
+                PHASE_WRITE: 400 * MIB,
+                PHASE_CLEANUP: 100 * MIB,
+            },
+        ]
+        dialog._weights = [300 * MIB, 700 * MIB]
+        dialog._before = [0, 300 * MIB, 1000 * MIB]
+        dialog._total_weight = 1000 * MIB
+        dialog.progress.setMaximum(1000)
+        dialog._rate = 100.0 * MIB
+        dialog._started = time.monotonic() - 60
+        dialog._on_step_started(0, "")
+        return dialog
+
+    def enter(self, dialog, phase, seconds_ago=0.0):
+        dialog._set_phase(phase)
+        dialog._phase_started = time.monotonic() - seconds_ago
+        dialog._advance()
+
+    def test_a_silent_phase_moves_the_bar_by_time(self):
+        dialog = self.running()
+        self.enter(dialog, PHASE_CREATE)
+        start = dialog.progress.value()
+        self.enter(dialog, PHASE_CREATE, seconds_ago=1.0)
+        self.assertGreater(dialog.progress.value(), start)
+        # One second of an expected one: nearly two thirds of 100 MiB.
+        self.assertEqual(dialog.progress.value(), 63)
+
+    def test_a_long_phase_does_not_run_into_the_next(self):
+        dialog = self.running()
+        self.enter(dialog, PHASE_MOUNT, seconds_ago=600.0)
+        self.assertLess(dialog._done, 200 * MIB)
+
+    def test_a_later_phase_counts_the_earlier_ones_whole(self):
+        """A failed step jumps to cleanup: what it skipped is not waited for."""
+        dialog = self.running()
+        self.enter(dialog, PHASE_CLEANUP)
+        self.assertEqual(dialog.progress.value(), 200)
+
+    def test_the_bar_does_not_roll_back(self):
+        """A pace measured slower must not pull the guessed part back."""
+        dialog = self.running()
+        self.enter(dialog, PHASE_CREATE, seconds_ago=2.0)
+        reached = dialog.progress.value()
+        dialog._rate = 10.0 * MIB
+        dialog._advance()
+        self.assertEqual(dialog.progress.value(), reached)
+
+    def test_the_write_goes_by_what_the_step_reports(self):
+        dialog = self.running()
+        dialog._on_step_started(1, "")
+        dialog._on_step_progress(
+            1, Progress(PHASE_WRITE, bytes_done=1, bytes_total=2)
+        )
+        self.assertEqual(dialog.progress.value(), 300 + 200 + 200)
+
+    def test_the_time_left_comes_from_the_pace(self):
+        dialog = self.running()
+        dialog._done = 500 * MIB
+        dialog._show_progress()
+        # 500 MiB left at 100 MiB a second.
+        self.assertIn("осталось примерно 0:05", dialog.progress_label.text())
+
+    def test_a_skipped_step_does_not_speed_up_the_pace(self):
+        """A skipped step fills the bar without taking a second."""
+        dialog = self.running()
+        dialog._on_step_finished(
+            StepResultStub(skipped=True, error="нет места")
+        )
+        self.assertEqual(dialog._skipped_weight, 300 * MIB)
+        dialog._started = time.monotonic() - 10
+        dialog._measure_rate(800 * MIB)
+        # 500 MiB worked in ten seconds; counting the skip, it would be 80.
+        self.assertAlmostEqual(dialog._rate / MIB, 50.0, places=1)
+
+    def test_a_failed_step_does_not_speed_up_the_pace(self):
+        """A jump to cleanup skips work the bar counts but nobody did."""
+        dialog = self.running()
+        dialog._on_step_started(1, "")
+        dialog._on_step_progress(1, Progress(PHASE_CREATE))
+        dialog._on_step_progress(1, Progress(PHASE_MOUNT))
+        dialog._on_step_progress(1, Progress(PHASE_CLEANUP))
+        self.assertEqual(dialog._skipped_weight, 400 * MIB)
+        dialog._on_step_finished(StepResultStub(error="не размонтировался"))
+        self.assertEqual(dialog._skipped_weight, 400 * MIB)
+
+    def test_a_whole_step_skips_nothing(self):
+        dialog = self.running()
+        for phase in (PHASE_CREATE, PHASE_MOUNT, PHASE_CLEANUP):
+            dialog._on_step_progress(0, Progress(phase))
+        dialog._on_step_finished(StepResultStub())
+        self.assertEqual(dialog._skipped_weight, 0)
+
+
+class StepResultStub:
+    def __init__(self, skipped=False, error="", measurement=None):
+        self.skipped = skipped
+        self.error = error
+        self.measurement = measurement
 
 
 if __name__ == "__main__":

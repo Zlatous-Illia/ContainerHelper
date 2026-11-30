@@ -20,6 +20,7 @@ the dialog that runs these steps one at a time.
 
 from __future__ import annotations
 
+import math
 import shutil
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -96,6 +97,23 @@ SPACE_FLOOR_BYTES = 128 * MIB
 #: nothing.
 FILE_WEIGHT_BYTES = 64 * 1024
 
+#: How many bytes of writing one VeraCrypt call is worth — creating,
+#: mounting or unmounting a container. Rough, like `FILE_WEIGHT_BYTES`, and
+#: likewise only for the progress bar.
+#:
+#: Needed because an empty volume is mostly calls, not bytes: twenty-two
+#: sizes took 3 minutes 10 seconds on the first real run, about nine seconds a
+#: step, while a 512 MiB volume lays down a couple of megabytes of metadata.
+#: Weighed by bytes alone, such a step was nothing, and the bar jumped over a
+#: row of them at once and then stood still.
+CALL_WEIGHT_BYTES = 256 * MIB
+
+#: How fast the work goes before anything of it has been timed, in bytes of
+#: weight per second. It stands for the first phase only: the window replaces
+#: it with the rate measured on the run itself once a phase has ended. Three
+#: calls of an empty step in about nine seconds give this number.
+INITIAL_RATE_BYTES = 96 * MIB
+
 
 class OutOfSpace(OSError):
     """Disk space ran out or is running out. A subclass of OSError on purpose.
@@ -129,6 +147,20 @@ PHASE_VERIFY = "collect.phase.verify"
 PHASE_REMOUNT = "collect.phase.remount"
 PHASE_LEFT = "collect.phase.left"
 PHASE_CLEANUP = "collect.phase.cleanup"
+
+#: The phases in the order a step goes through them. The progress bar counts
+#: a phase as done once a later one has begun: a step that failed jumps
+#: straight to cleanup, and what it skipped is no longer work to wait for.
+PHASES = (
+    PHASE_CREATE,
+    PHASE_MOUNT,
+    PHASE_EMPTY,
+    PHASE_WRITE,
+    PHASE_VERIFY,
+    PHASE_REMOUNT,
+    PHASE_LEFT,
+    PHASE_CLEANUP,
+)
 
 
 @dataclass(frozen=True)
@@ -171,14 +203,14 @@ class Progress:
 
     @property
     def share(self) -> float:
-        """What share of the step is done — by the same weight as the plan.
+        """What share of the write is done — by the same weight as the plan.
 
         Bytes and files are added together, because separately both lie: a
         bar by bytes stands still on a file set of small files, a bar by files
         on one big file. Outside the write the share is zero: how many bytes
         VeraCrypt has already laid down while creating the container is not
-        visible from outside, and it is not worth guessing with the bar — the
-        phase is named in words.
+        visible from outside, and those phases go by time instead (see
+        `phase_share`).
         """
         done = self.bytes_done + FILE_WEIGHT_BYTES * self.files_done
         total = self.bytes_total + FILE_WEIGHT_BYTES * self.files_total
@@ -455,6 +487,32 @@ def required_bytes(
     return need + max(SPACE_MARGIN_BYTES, need * SPACE_MARGIN_PERCENT // 100)
 
 
+def phase_weights(
+    step: Step,
+    ntfs: MetadataModel | None = None,
+    cluster_bytes: int = DEFAULT_CLUSTER_BYTES,
+) -> dict[str, int]:
+    """What each phase of the step costs in time, in bytes of writing.
+
+    Creation lays down the metadata — or, with a full format, the whole
+    container; the write lays down the file set, with an allowance for
+    creating each file. Every VeraCrypt call costs `CALL_WEIGHT_BYTES` on top:
+    one to create, one to mount, two to remount, one to clean up. A phase
+    missing here weighs nothing: reading a volume takes a fraction of a
+    second.
+    """
+    payload = step.payload_bytes(cluster_bytes)
+    weights = {
+        PHASE_CREATE: CALL_WEIGHT_BYTES + disk_bytes(step, ntfs, cluster_bytes) - payload,
+        PHASE_MOUNT: CALL_WEIGHT_BYTES,
+    }
+    if step.fileset is not None:
+        weights[PHASE_WRITE] = payload + FILE_WEIGHT_BYTES * step.fileset.file_count
+        weights[PHASE_REMOUNT] = 2 * CALL_WEIGHT_BYTES
+    weights[PHASE_CLEANUP] = CALL_WEIGHT_BYTES
+    return weights
+
+
 def weight_bytes(
     step: Step,
     ntfs: MetadataModel | None = None,
@@ -462,13 +520,41 @@ def weight_bytes(
 ) -> int:
     """What the step costs in time, expressed in bytes of writing.
 
-    The same as what lands on the disk, plus a correction for creating each
-    file: time does not rest on bytes alone, and without it a file set of ten
-    thousand small files would weigh 39 MiB yet take longer than half a
-    gigabyte of large ones.
+    The sum of its phases. Not what lands on the disk: time does not rest on
+    bytes alone — ten thousand small files weigh 39 MiB yet take longer than
+    half a gigabyte of large ones, and an empty volume is a few seconds of
+    VeraCrypt calls around a couple of megabytes.
     """
-    files = step.fileset.file_count if step.fileset is not None else 0
-    return disk_bytes(step, ntfs, cluster_bytes) + FILE_WEIGHT_BYTES * files
+    return sum(phase_weights(step, ntfs, cluster_bytes).values())
+
+
+def written_bytes(
+    steps: Sequence[Step],
+    ntfs: MetadataModel | None = None,
+    cluster_bytes: int = DEFAULT_CLUSTER_BYTES,
+) -> int:
+    """How much the whole plan lays down on the disk — what a person is told.
+
+    Not the weight: the weight counts time, and "about 7 GiB to write" for
+    twenty-six empty volumes would be a lie about the disk.
+    """
+    return sum(disk_bytes(step, ntfs, cluster_bytes) for step in steps)
+
+
+def phase_share(seconds: float, weight: int, rate: float) -> float:
+    """How much of a phase that reports nothing to count as done, by time.
+
+    The phase is expected to take `weight / rate` seconds, and the share
+    approaches one without reaching it: about a quarter of the way at a
+    third of the expected time, nearly two thirds at the expected time, and
+    then ever slower. So
+    the bar moves while VeraCrypt works out of sight, never claims the phase
+    is over before it is, and does not stop dead on a phase that runs long —
+    an unmount refused and retried for half a minute.
+    """
+    if weight <= 0 or rate <= 0 or seconds <= 0:
+        return 0.0
+    return 1.0 - math.exp(-seconds * rate / weight)
 
 
 def total_bytes(
