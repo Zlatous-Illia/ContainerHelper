@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import os
 import shutil
-import string
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+from . import system
 from .i18n import tr
 from .model import DEFAULT_CLUSTER_BYTES, Payload
-
-IS_WINDOWS = sys.platform == "win32"
 
 
 @dataclass
@@ -241,50 +238,17 @@ def volume_usage(drive: str) -> tuple[int, int]:
 
 def cluster_size(drive: str) -> int | None:
     """Cluster size of the volume. None if it could not be determined."""
-    if not IS_WINDOWS:
-        return None
-
-    import ctypes
-    from ctypes import wintypes
-
-    sectors_per_cluster = wintypes.DWORD()
-    bytes_per_sector = wintypes.DWORD()
-    free_clusters = wintypes.DWORD()
-    total_clusters = wintypes.DWORD()
-
-    ok = ctypes.windll.kernel32.GetDiskFreeSpaceW(
-        ctypes.c_wchar_p(_root_path(drive)),
-        ctypes.byref(sectors_per_cluster),
-        ctypes.byref(bytes_per_sector),
-        ctypes.byref(free_clusters),
-        ctypes.byref(total_clusters),
-    )
-    if not ok:
-        return None
-    return sectors_per_cluster.value * bytes_per_sector.value
+    return system.cluster_size(_root_path(drive))
 
 
 def mounted_drives() -> list[str]:
     """Letters of the mounted volumes, for example ['C:', 'E:']."""
-    if not IS_WINDOWS:
-        return []
-
-    import ctypes
-
-    mask = ctypes.windll.kernel32.GetLogicalDrives()
-    return [
-        f"{letter}:"
-        for index, letter in enumerate(string.ascii_uppercase)
-        if mask & (1 << index)
-    ]
+    return system.mounted_drives()
 
 
 def _root_path(drive: str) -> str:
     """Turn 'E', 'E:' or 'E:\\' into the root path of the volume."""
-    cleaned = drive.strip().rstrip("\\/")
-    if not cleaned.endswith(":"):
-        cleaned = f"{cleaned[:1]}:"
-    return f"{cleaned}\\" if IS_WINDOWS else cleaned
+    return system.root_path(drive)
 
 
 def volume_root(drive: str) -> Path:
@@ -364,26 +328,4 @@ SUPPORTED_FS = "NTFS"
 
 def volume_filesystem(drive: str) -> str:
     """Volume filesystem name: 'NTFS', 'exFAT', 'FAT32'. Empty — it failed."""
-    if not IS_WINDOWS:
-        return ""
-
-    import ctypes
-    from ctypes import wintypes
-
-    name = ctypes.create_unicode_buffer(261)
-    filesystem = ctypes.create_unicode_buffer(261)
-    serial = wintypes.DWORD()
-    max_component = wintypes.DWORD()
-    flags = wintypes.DWORD()
-
-    ok = ctypes.windll.kernel32.GetVolumeInformationW(
-        ctypes.c_wchar_p(_root_path(drive)),
-        name,
-        ctypes.sizeof(name) // ctypes.sizeof(ctypes.c_wchar),
-        ctypes.byref(serial),
-        ctypes.byref(max_component),
-        ctypes.byref(flags),
-        filesystem,
-        ctypes.sizeof(filesystem) // ctypes.sizeof(ctypes.c_wchar),
-    )
-    return filesystem.value if ok else ""
+    return system.volume_filesystem(_root_path(drive))

@@ -1,6 +1,5 @@
 """Universal source selection: adding up files and folders, and statistics."""
 
-import ctypes
 import os
 import tempfile
 import unittest
@@ -30,6 +29,7 @@ _settings_dir = tempfile.mkdtemp(prefix="containerhelper-settings-")
 QSettings.setDefaultFormat(QSettings.IniFormat)
 QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, _settings_dir)
 
+from containerhelper import system  # noqa: E402
 from containerhelper.model import CopySlackModel, MetadataModel  # noqa: E402
 from containerhelper.sizes import scan_paths, unique_roots  # noqa: E402
 from containerhelper.ui.calc_tab import SOURCE_COLUMNS, CalcTab  # noqa: E402
@@ -361,9 +361,14 @@ class PathPickerTests(unittest.TestCase):
         self.root = Path(self._dir.name)
         (self.root / "folder").mkdir()
         (self.root / "file.bin").write_bytes(b"\0" * 10)
-        hidden = self.root / "secret.bin"
+        # Hidden is an attribute on Windows and a leading dot elsewhere.
+        hidden = self.root / ("secret.bin" if system.IS_WINDOWS else ".secret.bin")
         hidden.write_bytes(b"\0" * 10)
-        ctypes.windll.kernel32.SetFileAttributesW(str(hidden), 0x2)
+        if system.IS_WINDOWS:
+            import ctypes
+
+            FILE_ATTRIBUTE_HIDDEN = 0x2
+            ctypes.windll.kernel32.SetFileAttributesW(str(hidden), FILE_ATTRIBUTE_HIDDEN)
         self.state = PickerState(directory=str(self.root))
         self.picker = PathPicker(state=self.state)
 

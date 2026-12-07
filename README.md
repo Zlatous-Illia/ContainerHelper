@@ -72,7 +72,8 @@ Tests are the only automated check; there is no linter and no type checking:
 .venv\Scripts\python.exe -m unittest discover -s . -p "test_*.py"
 ```
 
-889 tests, almost half of them GUI tests. They set `QT_QPA_PLATFORM=offscreen`
+Over a thousand tests, almost half of them GUI tests; GitHub Actions runs
+them on Windows for every pull request and every push to `main`. They set `QT_QPA_PLATFORM=offscreen`
 themselves before importing PySide6, open no windows and redirect the settings
 to a temporary directory; no separate environment setup is needed.
 
@@ -219,7 +220,9 @@ out of the frame is written in the corner.
 ## Limitations
 
 - **Windows only and NTFS only.** Free space and cluster size are read through
-  `GetDiskFreeSpaceW`, administrator rights go through `ShellExecuteW`.
+  `GetDiskFreeSpaceW`, administrator rights go through `ShellExecuteW`. These
+  calls sit in one layer (`containerhelper/system/`), whose POSIX side does
+  not read volumes yet.
   Clusters exist in any filesystem, but the metadata has been measured only on
   NTFS.
 - **All known numbers were taken on one machine**: one Windows build, one
@@ -267,7 +270,8 @@ without it.
 | `factory.py` | factory data from `containerhelper/data/`, read-only |
 | `veracrypt.py` | finding the installation, version, create/mount/unmount |
 | `collect.py` | order of automatic collection: plan, self-check, step, cleanup |
-| `elevation.py` | administrator rights and the elevated restart |
+| `elevation.py` | what to restart with administrator rights |
+| `system/` | calls into the OS: Win32 on Windows, "could not tell" elsewhere |
 | `plot.py` | chart arithmetic: axes, ticks, pixels, hit testing |
 | `charts.py` | building charts from measurements and models |
 | `ui/` | tabs, dialogs, tables, the chart canvas and its window |
