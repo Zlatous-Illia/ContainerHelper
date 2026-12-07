@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import locale
+import os
 import string
 import subprocess
 from ctypes import wintypes
@@ -176,6 +177,21 @@ def launch_elevated(executable: str, arguments: list[str], workdir: Path) -> boo
     except (OSError, AttributeError):
         return False
     return int(result) > SHELL_EXECUTE_OK
+
+
+def reveal(path: str) -> bool:
+    """Open Explorer on the folder holding the path, with the path selected.
+
+    One string, not a list: Explorer reads `/select,` and the path as a single
+    argument, and the list form quotes the comma part apart from the path.
+    Explorer's exit code says nothing (it is 1 even on success), so True
+    means only that it was started.
+    """
+    try:
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+    except OSError:
+        return False
+    return True
 
 
 def ui_locale() -> str | None:

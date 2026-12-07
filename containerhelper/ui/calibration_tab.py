@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Callable, Sequence
 
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QGroupBox,
@@ -33,10 +33,12 @@ from ..formatting import (
     fmt_table_cell,
     unit_suffix,
 )
+from ..charts import point_key
 from ..i18n import tr, tr_n
 from ..model import MIB, VC_HEADERS_BYTES, volume_of
 from ..records import Record, factory_points, forecast, gives_metadata_point
-from .chart_window import CHART_NTFS
+from .actions import SEPARATOR, Actions, Spec, attach_menu, bind_button
+from .chart_window import CHART_NTFS, charts_of
 from .table import (
     fit_columns,
     fit_widget_columns,
@@ -112,6 +114,17 @@ SOURCE_FACTORY = "calibration.source.factory"
 SOURCE_DISABLED = "calibration.source.disabled"
 SOURCE_MISSING = "calibration.source.missing"
 
+#: The tab's actions. The row ones repeat the buttons in the row: a menu
+#: item names its row by where it was opened, so it needs no size in its text.
+COLLECT = Spec("action.calibration.collect", "calibration.collect.tip")
+RESET_ALL = Spec("action.calibration.reset_all", "calibration.reset_all.tip")
+TAKE = Spec("action.calibration.take")
+RETAKE = Spec("action.calibration.retake")
+RESET = Spec("action.calibration.reset", "calibration.row.reset.tip")
+RESTORE = Spec("action.calibration.restore", "calibration.row.restore.tip")
+SHOW = Spec("action.calibration.show", "action.records.show.tip")
+REMOVE = Spec("action.calibration.remove", "calibration.slack.remove.tip")
+
 #: Line break in a tooltip. A constant, because the escape inside the edit
 #: templates for this file has already collapsed once.
 LINE_BREAK = chr(10)
@@ -136,6 +149,9 @@ class CalibrationTab(QWidget):
     #: index: the index depends on the order in the file, and that changes
     #: with every save.
     slackRemoveRequested = Signal(object)
+    #: A request to show a measurement's point: the windows that may draw
+    #: it and the point's key, as on the Records tab.
+    showRequested = Signal(object, object)
 
     def __init__(
         self,
@@ -153,6 +169,14 @@ class CalibrationTab(QWidget):
         self._unit: Unit = DEFAULT_UNIT
         self._fitted = False
         self._slack_fitted = False
+        self.commands = Actions(self)
+        #: What the open context menu is about: the size of its row in the
+        #: coverage table, or the measurement of its row in the copy-slack
+        #: table. Set when the menu is built; the actions read it.
+        self._menu_size: int | None = None
+        self._menu_record: Record | None = None
+        #: The windows and key «Show on chart» sends for the menu's row.
+        self._menu_point: tuple[tuple[str, ...], object] | None = None
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._build_intro())
@@ -166,6 +190,7 @@ class CalibrationTab(QWidget):
         self.retranslate()
 
     def retranslate(self) -> None:
+        self.commands.retranslate()
         self._intro.setTitle(tr("calibration.intro.title"))
         self._intro_text.setText(tr("calibration.intro.text"))
         if self._origin is not None:
@@ -227,11 +252,16 @@ class CalibrationTab(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self.collect_button = QPushButton()
-        self.collect_button.clicked.connect(self.collectRequested.emit)
+        bind_button(
+            self.collect_button, self.commands.add(COLLECT, self.collectRequested.emit)
+        )
         layout.addWidget(self.collect_button)
 
         self.reset_all_button = QPushButton()
-        self.reset_all_button.clicked.connect(self.resetAllRequested.emit)
+        bind_button(
+            self.reset_all_button,
+            self.commands.add(RESET_ALL, self.resetAllRequested.emit),
+        )
         layout.addWidget(self.reset_all_button)
 
         self.chart_button = QPushButton()
@@ -251,7 +281,83 @@ class CalibrationTab(QWidget):
         # The row order is the size order; there is nothing to sort. The
         # buttons in the cells would not survive sorting anyway.
         setup_table(self.table, sortable=False, min_rows=6)
+
+        self.commands.add(TAKE, self._take)
+        self.commands.add(RETAKE, self._take)
+        self.commands.add(RESET, lambda: self._set_disabled(True))
+        self.commands.add(RESTORE, lambda: self._set_disabled(False))
+        self.commands.add(SHOW, self._show_on_chart)
+        self.commands.add(REMOVE, self._remove)
+        self.menu_at = attach_menu(self.table, self._menu_entries)
         return self.table
+
+    # --- context menus -----------------------------------------------------
+
+    def _own_points(self) -> dict[int, Record]:
+        """Own empty-volume measurements by volume size."""
+        return {
+            record.volume_bytes: record
+            for record in self._points()
+            if gives_metadata_point(record)
+        }
+
+    def _menu_entries(self, position: QPoint):
+        """The coverage row's menu: what its buttons do, and its point.
+
+        The table selects nothing, so the row is the one under the cursor.
+        """
+        row = self.table.rowAt(position.y())
+        if row < 0:
+            return []
+        size_mib = RECOMMENDED_MIB[row]
+        volume = volume_of(size_mib * MIB)
+        record = self._own_points().get(volume)
+        point = {item.volume_bytes: item for item in factory_points()}.get(volume)
+        self._menu_size = size_mib
+        self.commands[TAKE.id].setVisible(record is None)
+        self.commands[RETAKE.id].setVisible(record is not None)
+        both = record is not None and point is not None
+        self.commands[RESET.id].setVisible(both and not record.disabled)
+        self.commands[RESTORE.id].setVisible(both and record.disabled)
+        # The point the model uses: the own one unless it is disabled. Both
+        # carry the same key, so the chart finds whichever is drawn.
+        shown = record if record is not None and not record.disabled else point
+        self._menu_point = (CHART_NTFS,), point_key(shown) if shown is not None else None
+        self.commands[SHOW.id].setEnabled(shown is not None)
+        return [
+            self.commands[TAKE.id],
+            self.commands[RETAKE.id],
+            self.commands[RESET.id],
+            self.commands[RESTORE.id],
+            SEPARATOR,
+            self.commands[SHOW.id],
+        ]
+
+    def _slack_menu_entries(self, position: QPoint):
+        row = self.slack_table.rowAt(position.y())
+        records = list(self._slack())
+        if not 0 <= row < len(records):
+            return []
+        record = self._menu_record = records[row]
+        self._menu_point = charts_of(record), point_key(record)
+        self.commands[SHOW.id].setEnabled(bool(charts_of(record)))
+        return [self.commands[SHOW.id], SEPARATOR, self.commands[REMOVE.id]]
+
+    def _take(self) -> None:
+        if self._menu_size is not None:
+            self.pointRequested.emit(self._menu_size)
+
+    def _set_disabled(self, disabled: bool) -> None:
+        if self._menu_size is not None:
+            self.disableRequested.emit(volume_of(self._menu_size * MIB), disabled)
+
+    def _show_on_chart(self) -> None:
+        if self._menu_point is not None and self._menu_point[1] is not None:
+            self.showRequested.emit(*self._menu_point)
+
+    def _remove(self) -> None:
+        if self._menu_record is not None:
+            self.slackRemoveRequested.emit(self._menu_record)
 
     def _build_summary(self) -> QLabel:
         self.summary = QLabel()
@@ -288,6 +394,7 @@ class CalibrationTab(QWidget):
         # The row order is the order of measuring. The buttons in the cells
         # would not survive sorting anyway.
         setup_table(self.slack_table, sortable=False, min_rows=3)
+        self.slack_menu_at = attach_menu(self.slack_table, self._slack_menu_entries)
         column.addWidget(with_grip(self.slack_table))
         return section
 
@@ -328,11 +435,7 @@ class CalibrationTab(QWidget):
             apply_table_height(table, expand)
 
     def refresh(self) -> None:
-        own = {
-            record.volume_bytes: record
-            for record in self._points()
-            if gives_metadata_point(record)
-        }
+        own = self._own_points()
         factory = {point.volume_bytes: point for point in factory_points()}
 
         self.table.setRowCount(len(RECOMMENDED_MIB))
@@ -568,7 +671,7 @@ class CalibrationTab(QWidget):
         return box
 
     def _refresh_summary(self, counts: dict[str, int]) -> None:
-        self.reset_all_button.setEnabled(counts["own"] > 0)
+        self.commands[RESET_ALL.id].setEnabled(counts["own"] > 0)
         self.summary.setText(
             tr(
                 "calibration.summary",
