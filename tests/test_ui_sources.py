@@ -358,7 +358,9 @@ class PathPickerTests(unittest.TestCase):
 
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
-        self.root = Path(self._dir.name)
+        # The long form: the dialog answers with it, while TEMP may hold an
+        # 8.3 short one (`C:\Users\RUNNER~1` on the CI runner).
+        self.root = Path(self._dir.name).resolve()
         (self.root / "folder").mkdir()
         (self.root / "file.bin").write_bytes(b"\0" * 10)
         # Hidden is an attribute on Windows and a leading dot elsewhere.
