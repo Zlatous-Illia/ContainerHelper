@@ -272,6 +272,7 @@ without it.
 | `collect.py` | order of automatic collection: plan, self-check, step, cleanup |
 | `elevation.py` | what to restart with administrator rights |
 | `system/` | calls into the OS: Win32 on Windows, "could not tell" elsewhere |
+| `updates.py` | asking GitHub for a newer release, comparing versions |
 | `plot.py` | chart arithmetic: axes, ticks, pixels, hit testing |
 | `charts.py` | building charts from measurements and models |
 | `ui/` | tabs, dialogs, tables, the chart canvas and its window |

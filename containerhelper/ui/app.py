@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEvent, QSettings, qVersion
@@ -23,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import charts
+from .. import __version__, charts, updates
 from ..fileset import FILE_SETS
 from ..formatting import DEFAULT_UNIT, UNITS, unit_by_key
 from ..i18n import LANGUAGES, REFERENCE, catalog, current, meta, tr
@@ -52,6 +53,7 @@ from .language import APPLIED, apply_language, load_language, repeated_change
 from .path_picker import PickerState
 from .model_tab import ModelTab
 from .records_tab import CHOOSE as RECORDS_CHOOSE, NEW as RECORDS_NEW, RecordsTab
+from .update_check import UpdateCheck, UpdateDialog
 from .table import (
     TextComboBox,
     column_widths,
@@ -83,6 +85,12 @@ PICKER_DIR_KEY = "picker/directory"
 PICKER_WIDTH_KEY = "picker/width"
 PICKER_HEIGHT_KEY = "picker/height"
 PICKER_LAYOUT_KEY = "picker/layout"
+#: The update check. Off unless the person turns it on: the program does
+#: not go online by itself. The time of the last check is UTC in ISO form;
+#: the last version the automatic check showed, so that it shows each once.
+UPDATES_AUTO_KEY = "updates/auto"
+UPDATES_LAST_KEY = "updates/last_check"
+UPDATES_ANNOUNCED_KEY = "updates/announced"
 
 #: Tab ids. Kept in constants because the active tab's name goes into the
 #: settings: the number used to go there, and one reordering of the tabs was
@@ -162,6 +170,8 @@ VIEW_CHARTS = {
     CHART_FORECAST: Spec("action.chart.forecast"),
     CHART_CALC: Spec("action.chart.calc"),
 }
+CHECK_UPDATES = Spec("action.help.updates")
+AUTO_UPDATES = Spec("action.help.updates.auto", "app.updates.auto.tip", checkable=True)
 ABOUT = Spec("action.help.about")
 ABOUT_QT = Spec("action.help.about_qt")
 
@@ -229,6 +239,12 @@ class MainWindow(QMainWindow):
         #: The same for the About boxes: modal, and nothing to close them with.
         self.show_about = self._show_about
         self.show_about_qt = lambda: QMessageBox.aboutQt(self)
+        #: What a check from the menu found when there is nothing to offer.
+        self.inform = lambda title, text: QMessageBox.information(self, title, text)
+
+        self.update_check = UpdateCheck(__version__, self)
+        self.update_check.finished.connect(self._on_update_checked)
+        self._update_dialog: UpdateDialog | None = None
 
         self.calc_tab = CalcTab(self.models, self.safety)
         self.records_tab = RecordsTab(
@@ -638,7 +654,14 @@ class MainWindow(QMainWindow):
             self.calibration_tab.commands[COLLECT.id],
             self.calibration_tab.commands[RESET_ALL.id],
         ]
+        auto_updates = add(AUTO_UPDATES)
+        auto_updates.toggled.connect(
+            lambda checked: self.settings.setValue(UPDATES_AUTO_KEY, checked)
+        )
         help_entries = [
+            add(CHECK_UPDATES, lambda: self.update_check.start(manual=True)),
+            auto_updates,
+            SEPARATOR,
             add(ABOUT, lambda: self.show_about()),
             add(ABOUT_QT, lambda: self.show_about_qt()),
         ]
@@ -667,11 +690,67 @@ class MainWindow(QMainWindow):
             tr("app.about.title"),
             tr(
                 "app.about.text",
+                version=__version__,
                 python=sys.version.split()[0],
                 qt=qVersion(),
                 data=str(self.data_dir),
             ),
         )
+
+    # --- updates -----------------------------------------------------------
+
+    def check_updates_if_due(self, now: datetime | None = None) -> bool:
+        """The automatic check, once a day at most and only if turned on.
+        Called after the window is shown; True if a check was started."""
+        if not self.settings.value(UPDATES_AUTO_KEY, False, type=bool):
+            return False
+        now = now or datetime.now(timezone.utc)
+        if not updates.auto_due(self._last_update_check(), now):
+            return False
+        self.update_check.start(manual=False)
+        return True
+
+    def _last_update_check(self) -> datetime | None:
+        stored = self.settings.value(UPDATES_LAST_KEY, "", type=str)
+        try:
+            last = datetime.fromisoformat(stored)
+        except ValueError:
+            return None
+        return last if last.tzinfo else last.replace(tzinfo=timezone.utc)
+
+    def _on_update_checked(self, outcome: updates.Outcome, manual: bool) -> None:
+        # Any answer counts as the day's check, a failed one too: asking again
+        # at every start while offline helps nobody.
+        self.settings.setValue(
+            UPDATES_LAST_KEY, datetime.now(timezone.utc).isoformat(timespec="seconds")
+        )
+        announced = self.settings.value(UPDATES_ANNOUNCED_KEY, "", type=str)
+        if outcome.status == updates.NEWER and (
+            manual or updates.worth_announcing(outcome, announced)
+        ):
+            self.settings.setValue(UPDATES_ANNOUNCED_KEY, outcome.release.name)
+            self._show_release(outcome.release)
+            return
+        if not manual:
+            # The automatic check is silent about everything else: a person
+            # who did not ask is not told that nothing happened.
+            return
+        title = tr("updates.title")
+        if outcome.status == updates.CURRENT:
+            self.inform(title, tr("updates.current", current=__version__))
+        elif outcome.status == updates.NONE:
+            self.inform(title, tr("updates.none", current=__version__))
+        else:
+            self.inform(title, tr("updates.failed", error=outcome.error))
+
+    def _show_release(self, release: updates.Release) -> None:
+        if self._update_dialog is None:
+            self._update_dialog = UpdateDialog(release, __version__, self)
+        else:
+            self._update_dialog.show_release(release)
+        self._update_dialog.show()
+        self._update_dialog.raise_()
+        self._update_dialog.activateWindow()
 
     # --- view --------------------------------------------------------------
 
@@ -820,6 +899,10 @@ class MainWindow(QMainWindow):
 
         self._restore_picker()
 
+        self.commands[AUTO_UPDATES.id].setChecked(
+            self.settings.value(UPDATES_AUTO_KEY, False, type=bool)
+        )
+
         remember = self.settings.value(REMEMBER_TAB_KEY, True, type=bool)
         self.remember_tab.setChecked(remember)
         stored = stored_tab_id(
@@ -901,4 +984,5 @@ def main() -> int:
     load_language(current())
     window = MainWindow()
     window.show()
+    window.check_updates_if_due()
     return app.exec()

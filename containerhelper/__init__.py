@@ -1,5 +1,10 @@
 """Sizing VeraCrypt containers and calibrating by accumulated measurements."""
 
+#: The program's version, `X.Y.Z`. A release is tagged `vX.Y.Z` on the
+#: commit that carries this number, and the update check compares the two:
+#: a tag ahead of the number here would offer the running copy to itself.
+__version__ = "0.1.0"
+
 from .model import (
     DEFAULT_CLUSTER_BYTES,
     DEFAULT_SAFETY_BYTES,

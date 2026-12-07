@@ -1580,7 +1580,7 @@ and container creation.
 | File | Select sources… (Ctrl+O), Add sources…, New record… (Ctrl+N), Records file…, Exit |
 | View | the four tabs (Ctrl+1…4), Full-height tables, Remember tab, Charts ▸ the four windows |
 | Tools | Collect automatically…, Disable all own measurements… |
-| Help | About ContainerHelper, About Qt |
+| Help | Check for updates…, Check at startup, once a day, About ContainerHelper, About Qt |
 
 Select, Add, New record and Records file repeat a tab's button, but show
 that tab first: the picker fills Calculation, and a saved record lands in
@@ -1644,6 +1644,53 @@ closes the window anyway.
 letters differ, in every catalog. The check covers whole menus, items hidden
 for a given row too: which of them is hidden depends on the row. Chinese
 puts the letter after the text, Windows-style: «文件(&F)».
+
+## Version and updates
+
+The version is `containerhelper.__version__`, `X.Y.Z`, shown in About. A
+release is a GitHub release with the tag `vX.Y.Z` on the commit that carries
+that number: a tag ahead of the number would offer the running copy to
+itself. The first version is 0.1.0 — no build yet, and the program runs from
+the sources.
+
+**The check only tells.** Help → Check for updates asks GitHub for the latest
+release (`api.github.com/repos/Zlatous-Illia/ContainerHelper/releases/latest`)
+and shows its version, its notes and a button to its page. It downloads and
+replaces nothing: the portable folder is the person's own, and an exe
+swapped behind their back is not what they asked for. GitHub's "latest" is
+neither a draft nor a pre-release; a tag that is not three numbers (`-rc1`)
+is not offered either. A repository without a release answers 404, and the
+program says "no release yet", not "error".
+
+**The network is touched only when asked.** The automatic check is off by
+default: a calculator that goes online by itself would surprise exactly the
+person who keeps data in VeraCrypt. Turned on (Help → Check at startup, once
+a day), it asks after the window is shown, no more than once a day by the
+time of the last check (`settings.ini`, `updates/last_check`, UTC); a clock
+set back counts as due, or the check would stay silent for days. It shows
+only a newer release, and each version once (`updates/announced`): the same
+window every morning would be taught to be closed unread. Everything else —
+up to date, no release, no network — it keeps to itself. The menu item
+always answers, a version already shown included.
+
+The request runs in a daemon thread with a 10-second timeout on each network
+operation (not on the whole request) and reads no more than 1 MiB: a check
+still waiting when the program closes must not hold it open, and no failure
+of it — a network error, a connection dropped mid-answer, a garbled answer —
+may get in the way of the work or leave the menu item dead. It sends the
+program's name and version as the User-Agent (GitHub turns away a request
+without one) and nothing about the person or the machine; GitHub sees the
+address it comes from, as with any request, and the system proxy applies. One request a day is far below GitHub's
+limit for unauthenticated clients, 60 an hour per address.
+
+The release notes are Markdown from the network and are shown as text that
+cannot act: HTML in them is not rendered, no image or other resource is
+loaded (on Windows a `file://host/share` image would open an SMB connection
+and hand the person's password hash to the author of the notes, without a
+click), and a link opens in the browser on a click only if it is `https:` —
+a Windows protocol handler such as `ms-msdt:` is not something release notes
+get to launch. An `html_url` that is not `https://` is replaced by the
+releases page.
 
 ## Portable data folder
 
@@ -2497,6 +2544,8 @@ and whether a chart has enough width in the grid on a real screen.
   window does not flash for each container of a collection: twenty-six sizes,
   the self-check and the file sets.
 - Folder size: `os.scandir`, recursively.
+- The update check: `urllib.request` from the standard library, no new
+  dependency (see "Version and updates").
 - Free space of the working folder: `shutil.disk_usage`. Asked both before each
   step and while a file set is being written.
 - File set generation: ordinary file writes in 4 MiB chunks. The content is

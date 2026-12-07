@@ -156,6 +156,13 @@ is pixels, and no number from here goes back into the model.
 charts. Also without Qt: what to draw is data, and what has to be checked is
 which points ended up on the chart and what the tooltip says.
 
+**`updates.py`** — the update check: reading GitHub's latest release,
+comparing it with `containerhelper.__version__`, deciding what the automatic
+check may show. No Qt; the network call is a substitutable function, and
+`ui/update_check.py` runs it in a daemon thread. It only tells — nothing is
+downloaded. A tag `vX.Y.Z` and a release are published only with the
+owner's explicit go-ahead for that release.
+
 **`i18n.py`** — UI text by key: `tr`, `tr_n` (plural forms by the rule
 of the language), `set_language`. English is the reference and the fallback.
 The first launch speaks the Windows UI language if it is shipped, English
