@@ -109,6 +109,7 @@ its English term.
 | cleanup | «уборка» | |
 | orphaned container | «осиротевший контейнер» | |
 | administrator rights; elevated restart | «права администратора»; «перезапуск от администратора» | |
+| system layer | «системный слой» | `containerhelper/system/`: every call into the OS by hand. |
 | portable data folder | «портативная папка», «папка данных» | |
 | working folder | «рабочая папка» | Where collection creates its containers. |
 | normal container | «обычный контейнер» | Not dynamic. |

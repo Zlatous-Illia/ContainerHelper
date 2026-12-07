@@ -2381,8 +2381,22 @@ and whether a chart has enough width in the grid on a real screen.
 ## Technical requirements
 
 - Python 3.12, PySide6. The only external dependency is PySide6.
+- Every call into the OS by hand goes through the system layer
+  (`containerhelper/system/`): `windows.py` on Windows, `posix.py` elsewhere,
+  chosen once at import by `sys.platform`. The POSIX side answers "could not
+  tell" — no rights, no drives, no cluster — exactly as the program answered
+  off Windows before the layer; it is there so that the modules import on
+  Linux and macOS, and the steps for those systems fill it in. `ctypes` above
+  the layer in the package fails the suite. The elevated launch takes any program, not only
+  "ourselves again": the elevated worker of the automatic collection is
+  planned to go through the same call. The guard covers the package; the
+  tests keep their one `ctypes` call (a hidden file) behind `IS_WINDOWS`.
+- CI: GitHub Actions runs the whole suite on `windows-latest` with Python 3.12
+  for every pull request and every push to `main` (`.github/workflows/tests.yml`). Windows
+  only, until the other systems have something of their own to test.
 - Volume capacity and free space: `shutil.disk_usage(letter)`.
-- Volume cluster size: `GetDiskFreeSpaceW` through `ctypes` (needed so as not
+- Volume cluster size: `GetDiskFreeSpaceW` through `ctypes`, in the system
+  layer's `windows.py` like every Win32 call below (needed so as not
   to guess 4096 on containers formatted in a non-standard way).
 - VeraCrypt version: `GetFileVersionInfoW` through `ctypes`. If it cannot be
   read, no harm done: the version is needed by a person in a report, not by the

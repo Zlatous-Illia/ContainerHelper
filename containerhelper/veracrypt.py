@@ -35,9 +35,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+from . import system
 from .i18n import tr, tr_n
 from .sizes import (
-    IS_WINDOWS,
     cluster_size,
     mounted_drives,
     volume_filesystem,
@@ -270,58 +270,7 @@ def file_version(path: Path) -> str:
     the metadata is decided not by NTFS in general but by the specific
     formatting code, and that is worth seeing in the report.
     """
-    if not IS_WINDOWS:
-        return ""
-
-    import ctypes
-    from ctypes import wintypes
-
-    class _FixedFileInfo(ctypes.Structure):
-        _fields_ = [
-            ("dwSignature", wintypes.DWORD),
-            ("dwStrucVersion", wintypes.DWORD),
-            ("dwFileVersionMS", wintypes.DWORD),
-            ("dwFileVersionLS", wintypes.DWORD),
-            ("dwProductVersionMS", wintypes.DWORD),
-            ("dwProductVersionLS", wintypes.DWORD),
-            ("dwFileFlagsMask", wintypes.DWORD),
-            ("dwFileFlags", wintypes.DWORD),
-            ("dwFileOS", wintypes.DWORD),
-            ("dwFileType", wintypes.DWORD),
-            ("dwFileSubtype", wintypes.DWORD),
-            ("dwFileDateMS", wintypes.DWORD),
-            ("dwFileDateLS", wintypes.DWORD),
-        ]
-
-    try:
-        version_dll = ctypes.windll.version
-        name = ctypes.c_wchar_p(str(path))
-        size = version_dll.GetFileVersionInfoSizeW(name, None)
-        if not size:
-            return ""
-        buffer = ctypes.create_string_buffer(size)
-        if not version_dll.GetFileVersionInfoW(name, 0, size, buffer):
-            return ""
-        block = ctypes.c_void_p()
-        length = wintypes.UINT()
-        if not version_dll.VerQueryValueW(
-            buffer, ctypes.c_wchar_p("\\"), ctypes.byref(block), ctypes.byref(length)
-        ):
-            return ""
-        info = ctypes.cast(block, ctypes.POINTER(_FixedFileInfo)).contents
-    except (OSError, AttributeError, ValueError):
-        return ""
-
-    parts = [
-        info.dwFileVersionMS >> 16,
-        info.dwFileVersionMS & 0xFFFF,
-        info.dwFileVersionLS >> 16,
-        info.dwFileVersionLS & 0xFFFF,
-    ]
-    # VeraCrypt's fourth number is always zero and never comes up.
-    while len(parts) > 3 and parts[-1] == 0:
-        parts.pop()
-    return ".".join(str(part) for part in parts)
+    return system.file_version(path)
 
 
 # --- command lines ---------------------------------------------------------
@@ -454,9 +403,11 @@ def run_command(command: Sequence[str], timeout: int) -> int:
     The exit code is forgotten right away: in silent mode VeraCrypt fails
     silently. It is taken only to go into the error text.
     """
-    options: dict[str, object] = {"timeout": timeout, "capture_output": True}
-    if IS_WINDOWS:
-        options["creationflags"] = subprocess.CREATE_NO_WINDOW
+    options: dict[str, object] = {
+        "timeout": timeout,
+        "capture_output": True,
+        **system.no_window_options(),
+    }
     try:
         completed = subprocess.run(list(command), **options)  # type: ignore[arg-type]
     except subprocess.TimeoutExpired as exc:

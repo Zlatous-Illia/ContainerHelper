@@ -36,7 +36,8 @@ docs outside «…» and backticks.
 ## Commands
 
 ```bash
-# Tests — the only automated check
+# Tests — the only automated check; CI (.github/workflows/tests.yml) runs
+# the same command on windows-latest for every pull request and push to main
 .venv/Scripts/python.exe -m unittest discover -s . -p "test_*.py"
 
 # One module / class / test
@@ -102,7 +103,16 @@ by itself.
 
 **`sizes.py`** — walking the source data (`scan_paths`, several files and
 folders at once, nested paths are dropped) and reading mounted volumes through
-`shutil.disk_usage` + `GetDiskFreeSpaceW`/`GetVolumeInformationW`.
+`shutil.disk_usage` and the system layer.
+
+**`system/`** — the system layer: every call into the OS by hand (cluster
+size, filesystem, mounted drives, exe version, administrator rights, elevated
+launch, UI language, no console window). `windows.py` is Win32 through
+`ctypes`; `posix.py` answers "could not tell", as the program did off Windows
+before; the side is chosen once, at import, by `sys.platform`. `ctypes`
+anywhere else in the package fails `tests/test_system.py`: it is what kept the
+suite on Windows. Not called `platform`, so as not to shadow the standard
+module in a file that needs both.
 
 **`fileset.py`** — file sets for measuring copy slack: their composition
 (`FileSet`, `Group`), their arithmetic and generation right on the mounted
@@ -132,8 +142,9 @@ required and of the step weight in bytes. A step comes in two kinds: an empty
 volume (an NTFS point) and a volume with a file set (a copy-slack
 measurement). Also without Qt.
 
-**`elevation.py`** — administrator rights and the elevated restart through
-`ShellExecuteW`.
+**`elevation.py`** — what to restart with administrator rights (itself plus
+`--data`); the launch itself is `system.launch_elevated`, which takes any
+program, so the elevated collection worker goes through the same call.
 
 **`plot.py`** — chart arithmetic: round ticks on the 1-2-5 ladder, mapping
 values to pixels (`Span`, `Frame`), finding the point under the cursor. No Qt.

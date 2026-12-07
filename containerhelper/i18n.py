@@ -20,6 +20,8 @@ import json
 import string
 from functools import lru_cache
 
+from . import system
+
 LOCALE_PACKAGE = "containerhelper.locale"
 
 #: The reference catalog and the fallback for a missing key.
@@ -64,26 +66,8 @@ def match_language(name: str | None) -> str:
 
 
 def _system_locale() -> str | None:
-    """The Windows UI language as a locale name, or the process locale.
-
-    The UI language, not the regional format: a Russian Windows set to
-    German number formats still speaks Russian in its menus.
-    """
-    import locale
-
-    try:
-        import ctypes
-
-        langid = ctypes.windll.kernel32.GetUserDefaultUILanguage()
-        name = locale.windows_locale.get(langid)
-        if name:
-            return name
-    except (AttributeError, OSError):
-        pass
-    try:
-        return locale.getlocale()[0]
-    except ValueError:
-        return None
+    """The UI language of the system as a locale name, or None."""
+    return system.ui_locale()
 
 
 def system_language() -> str:
