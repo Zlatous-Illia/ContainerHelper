@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Callable, Sequence
 
 from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, Signal
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
@@ -29,6 +30,8 @@ from PySide6.QtWidgets import (
 from ..formatting import DEFAULT_UNIT, Unit
 from ..i18n import tr
 from ..plot import LAYOUT_STACK, Chart
+from ..records import Record
+from .actions import Actions, Spec, bind_button
 from .chart import ChartView
 from .language import repeated_change
 
@@ -60,6 +63,33 @@ GRID_TEXT = "chart.grid"
 COLUMN_TEXT = "chart.column"
 
 Builder = Callable[[], Chart]
+
+#: The window's keys: the standard ones for what its buttons do. Copy and
+#: save take the chart the mouse last touched, as the buttons do.
+COPY_IMAGE = Spec("chart.copy", "chart.copy.tip", (QKeySequence.StandardKey.Copy,))
+SAVE_IMAGE = Spec("chart.save", "chart.save.tip", (QKeySequence.StandardKey.Save,))
+
+
+def charts_of(record: Record) -> tuple[str, ...]:
+    """The windows that may draw this record, the most telling first.
+
+    "May": the forecast chart draws copy records only, so a copy-slack
+    measurement that holds a prediction is not on it. The caller checks
+    the built charts; this only spares it the windows that cannot have the
+    record at all.
+    """
+    found = []
+    if record.forecast_checked:
+        found.append(CHART_FORECAST)
+    if record.copy_slack_measured is not None and record.file_count:
+        found.append(CHART_SLACK)
+    if record.metadata_bytes is not None and record.mounted_bytes:
+        found.append(CHART_NTFS)
+    return tuple(found)
+
+
+def has_point(chart: Chart, key: object) -> bool:
+    return any(point.key == key for series in chart.series for point in series.points)
 
 
 class EvenHandle(QSplitterHandle):
@@ -365,12 +395,19 @@ class ChartWindow(QWidget):
         self.grid_button.clicked.connect(lambda: self.set_grid(not self._grid))
         row.addWidget(self.grid_button)
 
+        self.commands = Actions(self)
         self.copy_button = QPushButton()
-        self.copy_button.clicked.connect(lambda: self.active_view().copy_image())
+        bind_button(
+            self.copy_button,
+            self.commands.add(COPY_IMAGE, lambda: self.active_view().copy_image()),
+        )
         row.addWidget(self.copy_button)
 
         self.save_button = QPushButton()
-        self.save_button.clicked.connect(lambda: self.active_view().save_image())
+        bind_button(
+            self.save_button,
+            self.commands.add(SAVE_IMAGE, lambda: self.active_view().save_image()),
+        )
         row.addWidget(self.save_button)
 
         row.addStretch(1)
@@ -380,6 +417,7 @@ class ChartWindow(QWidget):
         """Set the static text, then rebuild the charts in the current
         language through `refresh` — the zoom stays, as on any update."""
         self.setWindowTitle(tr(self.title))
+        self.commands.retranslate()
         self.reset_button.setText(tr("chart.reset"))
         self.reset_button.setToolTip(tr("chart.reset.tip"))
         self.copy_button.setText(tr("chart.copy"))
@@ -660,6 +698,16 @@ class ChartWindow(QWidget):
             if self._compact(view) and sizes[place] != view.sizeHint().height():
                 self.splitter.setSizes(self._even_sizes(sum(sizes)))
                 return
+
+    def select(self, key: object) -> bool:
+        """Describe the point with this key in the line under the charts.
+
+        What a click on the point does, asked from outside: «Show on chart»
+        on a tab. False if no chart of the window has the point.
+        """
+        self._picked = key
+        self._refresh_detail()
+        return self._picked is not None
 
     def _refresh_detail(self) -> None:
         """Update the description of the selected point from fresh data.

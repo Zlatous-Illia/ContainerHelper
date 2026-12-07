@@ -10,10 +10,17 @@ from PySide6.QtCore import (
     QItemSelection,
     QItemSelectionModel,
     QMimeData,
+    QPoint,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFont, QGuiApplication
+from PySide6.QtGui import (
+    QDragEnterEvent,
+    QDropEvent,
+    QFont,
+    QGuiApplication,
+    QKeySequence,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -59,6 +66,8 @@ from ..formatting import (
 )
 from ..i18n import tr, tr_n
 from ..sizes import ScanResult, scan_paths
+from ..system import IS_WINDOWS, reveal
+from .actions import SEPARATOR, Actions, Spec, attach_menu, bind_button
 from .path_picker import PickerState, ask_paths
 from .table import (
     apply_table_height,
@@ -89,6 +98,31 @@ SELECT_BUTTONS = (
     ("calc.select.none", "calc.select.none.tip"),
     ("calc.select.invert", "calc.select.invert.tip"),
 )
+
+#: The tab's actions. Remove and the selection ones are keyed to the source
+#: table, copying the breakdown to the breakdown table: Delete and Ctrl+C in
+#: the size field stay the field's own. Rescan works on the whole tab. The
+#: File menu's Select (Ctrl+O) is the window's: it shows this tab first.
+PICK = Spec("calc.pick", "calc.pick.tip")
+ADD = Spec("calc.add", "calc.add.tip")
+REMOVE = Spec("action.calc.remove", "calc.drop.tip", (QKeySequence.StandardKey.Delete,))
+REVEAL = Spec("action.calc.reveal", "action.calc.reveal.tip")
+SELECT_ALL = Spec(
+    "action.calc.select_all", "calc.select.all.tip", (QKeySequence.StandardKey.SelectAll,)
+)
+SELECT_NONE = Spec("action.calc.select_none", "calc.select.none.tip")
+INVERT = Spec("action.calc.invert", "calc.select.invert.tip")
+RESCAN = Spec("action.calc.rescan", "action.calc.rescan.tip", (QKeySequence.StandardKey.Refresh,))
+COPY_RESULT = Spec("action.calc.copy_result", "calc.copy.tip")
+COPY_BREAKDOWN = Spec(
+    "action.calc.copy_breakdown",
+    "action.calc.copy_breakdown.tip",
+    (QKeySequence.StandardKey.Copy,),
+)
+
+#: Cells of the copied breakdown are joined by a tab, rows by a line break:
+#: pasted into a spreadsheet, the table lands as a table.
+TAB = chr(9)
 
 #: Tooltips for the breakdown columns. The second column is always in bytes —
 #: it is the column for reconciliation — and the third follows the chosen
@@ -175,6 +209,7 @@ class CalcTab(QWidget):
         #: window keeps it and writes it to the settings — the dialog lives
         #: for one showing.
         self._picker = PickerState()
+        self.commands = Actions(self)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._build_source_group())
@@ -202,6 +237,7 @@ class CalcTab(QWidget):
         selection, the column widths and what was typed: it only refills the
         cells and labels.
         """
+        self.commands.retranslate()
         self.source_group.setTitle(tr("calc.group.source"))
         self.size_label.setText(tr("calc.size"))
         self.size_edit.setPlaceholderText(tr("calc.size.placeholder"))
@@ -245,9 +281,9 @@ class CalcTab(QWidget):
         # inherits it, and hovering over any label inside showed a retelling
         # of what is already written under the source table.
         outer = QVBoxLayout(group)
-        outer.addLayout(self._build_source_buttons())
-
+        # The table before its buttons: it owns the actions they press.
         self.source_box = with_grip(self._build_source_table())
+        outer.addLayout(self._build_source_buttons())
         outer.addWidget(self.source_box)
 
         self.source_label = QLabel()
@@ -289,15 +325,15 @@ class CalcTab(QWidget):
         row = QHBoxLayout()
 
         self.pick_button = QPushButton()
-        self.pick_button.clicked.connect(self._pick_sources)
+        bind_button(self.pick_button, self.commands.add(PICK, self._pick_sources))
         row.addWidget(self.pick_button)
 
         self.add_button = QPushButton()
-        self.add_button.clicked.connect(self._add_sources)
+        bind_button(self.add_button, self.commands.add(ADD, self._add_sources))
         row.addWidget(self.add_button)
 
         self.drop_button = QPushButton()
-        self.drop_button.clicked.connect(self._drop_sources)
+        bind_button(self.drop_button, self.commands[REMOVE.id])
         row.addWidget(self.drop_button)
 
         # Selection buttons — the same three as in the picker. All of this is
@@ -305,18 +341,48 @@ class CalcTab(QWidget):
         # for Ctrl+A in a table that is rarely used, and "invert" has no
         # shortcut at all.
         self.select_buttons: list[QPushButton] = []
-        for slot in (
-            self.source_table_select_all,
-            self.source_table_select_none,
-            self.source_table_invert,
-        ):
+        for spec in (SELECT_ALL, SELECT_NONE, INVERT):
             button = QPushButton()
-            button.clicked.connect(slot)
+            bind_button(button, self.commands[spec.id])
             row.addWidget(button)
             self.select_buttons.append(button)
 
         row.addStretch(1)
         return row
+
+    def _source_menu_entries(self, _position: QPoint):
+        """The source table's menu. A right click has already selected the row."""
+        self._refresh_drop_button()
+        return [
+            self.commands[REMOVE.id],
+            self.commands[REVEAL.id],
+            SEPARATOR,
+            self.commands[SELECT_ALL.id],
+            self.commands[SELECT_NONE.id],
+            self.commands[INVERT.id],
+            SEPARATOR,
+            self.commands[RESCAN.id],
+        ]
+
+    def _breakdown_menu_entries(self, _position: QPoint):
+        return [self.commands[COPY_RESULT.id], self.commands[COPY_BREAKDOWN.id]]
+
+    def _selected_source_rows(self) -> list[int]:
+        return sorted(
+            index.row() for index in self.source_table.selectionModel().selectedRows()
+        )
+
+    def _reveal_source(self) -> None:
+        """Show the selected source in Explorer. One: a window per row is not
+        what anybody asked for."""
+        rows = self._selected_source_rows()
+        if len(rows) == 1 and self._scan is not None:
+            reveal(self._scan.sources[rows[0]].path)
+
+    def rescan(self) -> None:
+        """Read the same sources again: files were added or removed since."""
+        if self._current_paths():
+            self._rescan(self._current_paths())
 
     # --- selection in the source table ------------------------------------
 
@@ -353,6 +419,16 @@ class CalcTab(QWidget):
         # at.
         setup_table(self.source_table, sortable=False, min_rows=3)
         self.source_table.itemSelectionChanged.connect(self._refresh_drop_button)
+        # Keyed to the table: Delete and Ctrl+A in the size field are the
+        # field's own. Rescan is not: it is about the sources, not the rows.
+        table = self.source_table
+        self.commands.add(REMOVE, self._drop_sources, scope=table)
+        self.commands.add(REVEAL, self._reveal_source).setVisible(IS_WINDOWS)
+        self.commands.add(SELECT_ALL, self.source_table_select_all, scope=table)
+        self.commands.add(SELECT_NONE, self.source_table_select_none)
+        self.commands.add(INVERT, self.source_table_invert)
+        self.commands.add(RESCAN, self.rescan)
+        self.source_menu_at = attach_menu(self.source_table, self._source_menu_entries)
         self._apply_source_headers()
         return self.source_table
 
@@ -447,7 +523,7 @@ class CalcTab(QWidget):
         row.addStretch(1)
 
         self.copy_button = QPushButton()
-        self.copy_button.clicked.connect(self._copy_result)
+        bind_button(self.copy_button, self.commands.add(COPY_RESULT, self._copy_result))
         row.addWidget(self.copy_button)
 
         return group
@@ -459,6 +535,8 @@ class CalcTab(QWidget):
         self.table.setSelectionMode(QTableWidget.NoSelection)
         # Row order here is the content itself, hence no sorting.
         setup_table(self.table, sortable=False)
+        self.commands.add(COPY_BREAKDOWN, self._copy_breakdown, scope=self.table)
+        self.breakdown_menu_at = attach_menu(self.table, self._breakdown_menu_entries)
         self._apply_breakdown_headers()
         self._columns_fitted = False
         return self.table
@@ -635,8 +713,9 @@ class CalcTab(QWidget):
     # --- per-source split -------------------------------------------------
 
     def _refresh_drop_button(self) -> None:
-        selected = bool(self.source_table.selectionModel().selectedRows())
-        self.drop_button.setEnabled(selected)
+        rows = self._selected_source_rows()
+        self.commands[REMOVE.id].setEnabled(bool(rows))
+        self.commands[REVEAL.id].setEnabled(len(rows) == 1)
 
     def _refresh_sources(self) -> None:
         """The source table and its summary.
@@ -644,6 +723,7 @@ class CalcTab(QWidget):
         Hidden when there is nothing to select.
         """
         sources = self._scan.sources if self._scan else []
+        self.commands[RESCAN.id].setEnabled(bool(sources))
         self.source_box.setVisible(bool(sources))
         self.drop_button.setVisible(bool(sources))
         # The selection buttons hide together with the table: there is nothing
@@ -829,6 +909,7 @@ class CalcTab(QWidget):
             self.notes_label.setText("")
             self._refresh_safety_note()
             self._solution = None
+            self._refresh_result_actions()
             self.calculationChanged.emit()
             return
 
@@ -846,7 +927,13 @@ class CalcTab(QWidget):
         self._fill_breakdown(solution)
         self._fill_notes(solution, payload)
         self._refresh_safety_note()
+        self._refresh_result_actions()
         self.calculationChanged.emit()
+
+    def _refresh_result_actions(self) -> None:
+        """Copying has something to copy only while there is a result."""
+        for spec in (COPY_RESULT, COPY_BREAKDOWN):
+            self.commands[spec.id].setEnabled(self._solution is not None)
 
     def _refresh_safety_note(self) -> None:
         """Explain where the number came from, not just show it."""
@@ -936,6 +1023,25 @@ class CalcTab(QWidget):
         self.notes_label.setText(
             "<br><br>".join(f"⚠ {note}" for note in notes) if notes else ""
         )
+
+    def _copy_breakdown(self) -> None:
+        """The breakdown as shown, with its header: a table for a spreadsheet."""
+        table = self.table
+        header = [
+            table.horizontalHeaderItem(column).text()
+            for column in range(table.columnCount())
+        ]
+        rows = [
+            [
+                table.item(row, column).text() if table.item(row, column) else ""
+                for column in range(table.columnCount())
+            ]
+            for row in range(table.rowCount())
+        ]
+        if rows:
+            QGuiApplication.clipboard().setText(
+                LINE_BREAK.join(TAB.join(cells) for cells in [header, *rows])
+            )
 
     def _copy_result(self) -> None:
         """Clipboard gets the bare MiB number — typed into VeraCrypt as is."""

@@ -24,7 +24,11 @@ Listed explicitly so that it does not come back during further work:
   the calibration volume. That is not the same thing — there is no choice of
   sources and no moving of someone else's data, but a measuring instrument that
   needs a set known to the byte;
-- themes and keyboard shortcuts;
+- themes. Keyboard shortcuts stood here next to them; the ban was lifted
+  together with the menu bar (see "Menus, context menus and keys"), and only
+  for the standard keys: a person who knows Ctrl+O, Delete and Ctrl+C from
+  every other program should not find them dead here. Changing the keys is
+  not done yet; the actions are stored by id so that it can be;
 - advanced statistics (medians, box plots, CDF, correlations, slices by type);
 - reverse calculation of the overhead percentage — percentage is not used as
   a concept, and there is no chart in percent either: a percentage of what
@@ -1554,6 +1558,92 @@ grows longer. A double-click on the grip restores the minimum height.
 The **Full-height tables** toggle does the same for all tables at once: it sets
 the height to fit all the rows of the table, capped at 40 rows. It is
 recalculated when the set of records changes.
+
+## Menus, context menus and keys
+
+Every command is one `QAction` in a registry by id (`ui/actions.py`): the
+id is the catalog key of its menu text. A button, a context-menu item, a
+menu-bar item and a key that do one thing hold the same action, so
+"available" is one state: Edit and Delete are greyed out on the button and
+in the menu at once, while no row is selected; Disable all own
+measurements is greyed out in the Tools menu exactly when its button is.
+A button keeps its own caption: a menu item has a mnemonic and an
+ellipsis, a button does not.
+
+**The menu bar**, not a toolbar: a toolbar would repeat the buttons already
+on the tabs, and the menus are the home of what has no button anywhere —
+the chart windows, the window's own settings, and later updates, the log
+and container creation.
+
+| Menu | Items |
+|---|---|
+| File | Select sources… (Ctrl+O), Add sources…, New record… (Ctrl+N), Records file…, Exit |
+| View | the four tabs (Ctrl+1…4), Full-height tables, Remember tab, Charts ▸ the four windows |
+| Tools | Collect automatically…, Disable all own measurements… |
+| Help | About ContainerHelper, About Qt |
+
+Select, Add, New record and Records file repeat a tab's button, but show
+that tab first: the picker fills Calculation, and a saved record lands in
+the Records table — where the person sees it, not off screen. The two check
+boxes in the window header and their View items are one state.
+
+**Context menus**, on a right click:
+
+- Calculation, the source table: Remove (Delete), Show in Explorer, Select
+  all (Ctrl+A), Clear selection, Invert selection, Scan again (F5). Show in
+  Explorer takes one source: a window per selected row is not what anybody
+  asked for; off Windows it is not offered. Scan again reads the same paths
+  anew, for when files changed on disk.
+- Calculation, the breakdown: Copy Container init, Copy breakdown (Ctrl+C) —
+  the table with its header, cells joined by a tab, so that it pastes into
+  a spreadsheet as a table.
+- Records: Edit… (Enter), Duplicate…, Delete… (Delete), Copy row (Ctrl+C,
+  the row as shown, joined by a tab), Show on chart, New record…. Duplicate
+  opens a new record's window filled from the selected one and stores
+  nothing until it is saved: a copy lying in the table at once would count
+  twice in the model the moment it was forgotten. The copy leaves behind
+  what is the original's alone: the name and date, the left space, and the
+  prediction — the stored promise of the calculation for that data,
+  carried over it would count the original's miss twice.
+- Calibration, the coverage table: Measure… or Re-measure…, Use factory or
+  Restore own — what the row's buttons do — and Show on chart. The copy-slack
+  table: Show on chart, Delete…. These tables select nothing; the row is the
+  one under the mouse. A menu opened from the keyboard (the Menu key) gives
+  its position in other coordinates and is not checked yet.
+
+**Show on chart** opens the window that draws the measurement and describes
+its point in the line under the charts, as a click on the point does. It
+does not mark, pan or zoom to the point: a point outside the zoom or in a
+hidden series is described but not seen — that is left for later. The
+window is found by the points themselves: a copy-slack measurement holds a
+prediction, yet the forecast chart draws copy records only, so a rule from
+the record's fields alone would open a window without it. A coverage row
+shows the point the model uses there: the own one unless it is disabled,
+the factory one otherwise — they share a key.
+
+**Keys** are the standard ones (Qt's `StandardKey`: the platform decides),
+plus Ctrl+1…4 for the tabs, as in a browser. Each key is scoped:
+
+- a key of a table — Delete, Ctrl+A, Ctrl+C, Enter — is live only while the
+  table has the focus. Delete in the size field deletes a character, not a
+  source;
+- a key of a tab — F5 — is live only while the tab is shown: Qt skips the
+  actions of hidden widgets;
+- a key of the menu bar is live on every tab, so a key that means different
+  things on different tabs must not go there. Two live actions on one key
+  are worse than one: Qt fires neither and says nothing.
+  `tests/test_ui_actions.py` checks that no key is live twice, on one
+  screen or in one table.
+
+A chart window takes Ctrl+C and Ctrl+S for Copy image and Save image, for
+the chart the mouse last touched; a detached chart's window does not yet.
+Exit has no key on Windows: Qt's standard Quit is empty there, and Alt+F4
+closes the window anyway.
+
+**Mnemonics.** Every menu text carries one (`&`), and within one menu the
+letters differ, in every catalog. The check covers whole menus, items hidden
+for a given row too: which of them is hidden depends on the row. Chinese
+puts the letter after the text, Windows-style: «文件(&F)».
 
 ## Portable data folder
 

@@ -6,7 +6,8 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QSettings
+from PySide6.QtCore import QByteArray, QEvent, QSettings, qVersion
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QTabWidget,
     QVBoxLayout,
@@ -34,20 +36,22 @@ from ..paths import (
 )
 from ..paths import remember_data_dir
 from ..records import DEFAULT_PROFILE, Record, profile_of
-from .calc_tab import CLUSTER_CHOICES, CalcTab
-from .calibration_tab import RECOMMENDED_MIB, CalibrationTab
+from .actions import SEPARATOR, Actions, Spec, bind_check, build_menu
+from .calc_tab import ADD as CALC_ADD, CLUSTER_CHOICES, PICK as CALC_PICK, CalcTab
+from .calibration_tab import COLLECT, RECOMMENDED_MIB, RESET_ALL, CalibrationTab
 from .chart_window import (
     CHART_CALC,
     CHART_FORECAST,
     CHART_NTFS,
     CHART_SLACK,
     ChartWindow,
+    has_point,
 )
 from .collect_dialog import CollectDialog
 from .language import APPLIED, apply_language, load_language, repeated_change
 from .path_picker import PickerState
 from .model_tab import ModelTab
-from .records_tab import RecordsTab
+from .records_tab import CHOOSE as RECORDS_CHOOSE, NEW as RECORDS_NEW, RecordsTab
 from .table import (
     TextComboBox,
     column_widths,
@@ -126,6 +130,42 @@ CHART_TITLES = {
 }
 
 
+#: The menu bar: File, View, Tools, Help — no toolbar. The menus are the
+#: home of what has no button on any tab: the charts, the window's settings,
+#: and later updates, the log and container creation.
+MENUS = ("menu.file", "menu.view", "menu.tools", "menu.help")
+CHARTS_MENU = "menu.view.charts"
+
+#: The window's own actions. Select, Add and New record repeat a tab's
+#: button, but show that tab first: the picker's result lands on Calculation,
+#: and a saved record in the Records table — seen, not somewhere off screen.
+FILE_PICK = Spec("action.file.pick", "calc.pick.tip", (QKeySequence.StandardKey.Open,))
+FILE_ADD = Spec("action.file.add", "calc.add.tip")
+FILE_NEW = Spec("action.file.new", "records.add.tip", (QKeySequence.StandardKey.New,))
+FILE_RECORDS = Spec("action.file.records", "records.choose.tip")
+#: Quit has no key on Windows (Qt's standard is empty there: Alt+F4 closes
+#: the window); elsewhere it is Ctrl+Q.
+EXIT = Spec("action.file.exit", "", (QKeySequence.StandardKey.Quit,))
+#: The tabs by number, as in a browser. Ctrl+Tab goes through them too: that
+#: one is QTabWidget's own.
+VIEW_TABS = {
+    TAB_CALC: Spec("action.view.calc", "", ("Ctrl+1",)),
+    TAB_RECORDS: Spec("action.view.records", "", ("Ctrl+2",)),
+    TAB_MODEL: Spec("action.view.model", "", ("Ctrl+3",)),
+    TAB_CALIBRATION: Spec("action.view.calibration", "", ("Ctrl+4",)),
+}
+EXPAND = Spec("action.view.expand", "app.expand_tables.tip", checkable=True)
+REMEMBER = Spec("action.view.remember_tab", "", checkable=True)
+VIEW_CHARTS = {
+    CHART_NTFS: Spec("action.chart.ntfs"),
+    CHART_SLACK: Spec("action.chart.slack"),
+    CHART_FORECAST: Spec("action.chart.forecast"),
+    CHART_CALC: Spec("action.chart.calc"),
+}
+ABOUT = Spec("action.help.about")
+ABOUT_QT = Spec("action.help.about_qt")
+
+
 def language_name(code: str) -> str:
     """A language's name in that language, marked if nobody has read it
     through yet.
@@ -186,6 +226,9 @@ class MainWindow(QMainWindow):
         #: Confirmations go through a replaceable handler, as on the tabs: a
         #: test has no way to close a modal window in the middle of the logic.
         self.confirm = self._ask_confirmation
+        #: The same for the About boxes: modal, and nothing to close them with.
+        self.show_about = self._show_about
+        self.show_about_qt = lambda: QMessageBox.aboutQt(self)
 
         self.calc_tab = CalcTab(self.models, self.safety)
         self.records_tab = RecordsTab(
@@ -223,6 +266,8 @@ class MainWindow(QMainWindow):
             self.calibration_tab,
         ):
             tab.chartRequested.connect(self.open_chart)
+        self.records_tab.showRequested.connect(self.show_point)
+        self.calibration_tab.showRequested.connect(self.show_point)
         self.calc_tab.safetyChanged.connect(self.model_tab.set_safety_mib)
         self.calc_tab.autoSafetyChanged.connect(self.model_tab.set_auto_safety)
         self.calibration_tab.pointRequested.connect(self._take_point)
@@ -249,6 +294,7 @@ class MainWindow(QMainWindow):
         outer.addLayout(self._build_view_row())
         outer.addWidget(self.tabs)
         self.setCentralWidget(central)
+        self._build_menus()
         self.retranslate()
 
         self.records_tab.load_from(records_path(self.data_dir))
@@ -383,6 +429,35 @@ class MainWindow(QMainWindow):
         window.show()
         window.raise_()
         window.activateWindow()
+
+    def show_point(self, windows: tuple[str, ...], key: object) -> None:
+        """Open the first window that draws the point and describe it there.
+
+        The charts are built to look: whether a window has the point is
+        known only from its points — a copy-slack measurement with a
+        prediction is not on the forecast chart, which draws copy records.
+        None has it: the first window opens anyway, so the request is not
+        lost without a trace.
+        """
+        specs = self._chart_specs()
+        for chart in windows:
+            if chart not in specs:
+                continue
+            # An open window already holds today's charts (it is rebuilt on
+            # every change): its charts are looked at, not built again.
+            opened = self._charts.get(chart)
+            built = (
+                [view.chart() for view in opened.views if view.chart() is not None]
+                if opened is not None
+                else [build() for build in specs[chart][1]]
+            )
+            found = any(has_point(item, key) for item in built)
+            if found:
+                self.open_chart(chart)
+                self._charts[chart].select(key)
+                return
+        if windows:
+            self.open_chart(windows[0])
 
     def _refresh_charts(self) -> None:
         for window in self._charts.values():
@@ -527,6 +602,77 @@ class MainWindow(QMainWindow):
         ]
         self.records_tab.save_store()
 
+    # --- menus -------------------------------------------------------------
+
+    def _build_menus(self) -> None:
+        """The menu bar. Tab actions are the tabs' own objects, not copies:
+        Revert all is greyed out in the menu exactly when its button is."""
+        self.commands = Actions(self)
+        add = self.commands.add
+        file_entries = [
+            add(FILE_PICK, lambda: self._on_tab(TAB_CALC, self.calc_tab.commands[CALC_PICK.id])),
+            add(FILE_ADD, lambda: self._on_tab(TAB_CALC, self.calc_tab.commands[CALC_ADD.id])),
+            SEPARATOR,
+            add(FILE_NEW, lambda: self._on_tab(TAB_RECORDS, self.records_tab.commands[RECORDS_NEW.id])),
+            add(
+                FILE_RECORDS,
+                lambda: self._on_tab(TAB_RECORDS, self.records_tab.commands[RECORDS_CHOOSE.id]),
+            ),
+            SEPARATOR,
+            add(EXIT, self.close),
+        ]
+        view_entries = [
+            add(spec, lambda tab_id=tab_id: self._select_tab(tab_id))
+            for tab_id, spec in VIEW_TABS.items()
+        ]
+        expand = add(EXPAND)
+        bind_check(self.expand_tables, expand)
+        remember = add(REMEMBER)
+        bind_check(self.remember_tab, remember)
+        view_entries += [SEPARATOR, expand, remember]
+        chart_entries = [
+            add(spec, lambda key=key: self.open_chart(key))
+            for key, spec in VIEW_CHARTS.items()
+        ]
+        tools_entries = [
+            self.calibration_tab.commands[COLLECT.id],
+            self.calibration_tab.commands[RESET_ALL.id],
+        ]
+        help_entries = [
+            add(ABOUT, lambda: self.show_about()),
+            add(ABOUT_QT, lambda: self.show_about_qt()),
+        ]
+
+        bar = self.menuBar()
+        self._menus: dict[str, QMenu] = {}
+        for key, entries in zip(
+            MENUS, (file_entries, view_entries, tools_entries, help_entries)
+        ):
+            menu = build_menu(bar, entries)
+            bar.addMenu(menu)
+            self._menus[key] = menu
+        charts_menu = build_menu(self._menus["menu.view"], chart_entries)
+        self._menus["menu.view"].addSeparator()
+        self._menus["menu.view"].addMenu(charts_menu)
+        self._menus[CHARTS_MENU] = charts_menu
+
+    def _on_tab(self, tab_id: str, action) -> None:
+        """Show the tab, then do what its button does."""
+        self._select_tab(tab_id)
+        action.trigger()
+
+    def _show_about(self) -> None:
+        QMessageBox.about(
+            self,
+            tr("app.about.title"),
+            tr(
+                "app.about.text",
+                python=sys.version.split()[0],
+                qt=qVersion(),
+                data=str(self.data_dir),
+            ),
+        )
+
     # --- view --------------------------------------------------------------
 
     def _build_view_row(self) -> QHBoxLayout:
@@ -571,6 +717,9 @@ class MainWindow(QMainWindow):
         are made by `charts` when a chart is built.
         """
         self.setWindowTitle(tr("app.title"))
+        self.commands.retranslate()
+        for key, menu in self._menus.items():
+            menu.setTitle(tr(key))
         for index, tab_id in enumerate(self._tab_ids):
             self.tabs.setTabText(index, tr(TAB_TITLES[tab_id]))
             self.tabs.setTabToolTip(index, tr(TAB_TIPS[tab_id]))

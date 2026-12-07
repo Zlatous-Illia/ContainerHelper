@@ -37,6 +37,7 @@ from .plot import (
     Point,
     Series,
 )
+from .factory import FactoryPoint
 from .records import (
     Record,
     profile_of,
@@ -80,7 +81,7 @@ def _is_own(record: Record, own: Sequence[Record]) -> bool:
     return any(record is item for item in own)
 
 
-def _point_key(record: Record) -> tuple:
+def point_key(record: Record | FactoryPoint) -> tuple:
     """What a chart point is found by again after a refresh.
 
     Not the shown name: that one changes with the language, and the selected
@@ -88,7 +89,12 @@ def _point_key(record: Record) -> tuple:
     measurement — own or factory, the name is built either way — is told
     apart by its size and file set: one supersedes the other on exactly
     those. Any other record keeps the name it was given.
+
+    A factory point is drawn from a record made for it, so it gets that
+    record's key: that is how the Calibration tab finds it on the chart.
     """
+    if isinstance(record, FactoryPoint):
+        return ("", profile_of(record), record.container_mib, "")
     if record.fileset or record.is_calibration_point:
         return ("", profile_of(record), record.container_mib, record.fileset)
     return (record.id, profile_of(record), record.container_mib, record.fileset)
@@ -161,7 +167,7 @@ def ntfs_curve(store, sizes: Sequence[int] = ()) -> Chart:
                 volume=fmt_both(record.volume_bytes),
                 metadata=fmt_both(overhead),
             ),
-            key=_point_key(record),
+            key=point_key(record),
         )
         (mine if _is_own(record, own) else factory).append(point)
 
@@ -234,7 +240,7 @@ def ntfs_residuals(store) -> Chart:
                 predicted=fmt_both(check.predicted),
                 miss=fmt_both(check.deviation),
             ),
-            key=_point_key(record),
+            key=point_key(record),
         )
         if record.volume_bytes in edges:
             edge.append(point)
@@ -298,7 +304,7 @@ def ntfs_share(store) -> Chart:
                 metadata=fmt_both(overhead),
                 share=f"{share:.3f}",
             ),
-            key=_point_key(record),
+            key=point_key(record),
         )
         (mine if _is_own(record, own) else factory).append(point)
 
@@ -387,7 +393,7 @@ def slack_curve(store) -> Chart:
                 measured=fmt_both(measured),
                 per_file=fmt_bytes(measured // max(record.file_count, 1)),
             ),
-            key=_point_key(record),
+            key=point_key(record),
         )
         (mine if _is_own(record, own) else factory).append(point)
 
@@ -431,7 +437,7 @@ def slack_residuals(store) -> Chart:
                 predicted=fmt_both(check.predicted),
                 miss=fmt_both(check.deviation),
             ),
-            key=_point_key(record),
+            key=point_key(record),
         )
         (under if check.deviation > 0 else over).append(point)
 
@@ -479,7 +485,7 @@ def forecast_misses(store) -> Chart:
                     miss=miss,
                     safety=record.predicted_safety_mib or 0,
                 ),
-                key=_point_key(record),
+                key=point_key(record),
             )
         )
         if model_miss is not None:
@@ -488,7 +494,7 @@ def forecast_misses(store) -> Chart:
                     float(index),
                     float(model_miss),
                     tr("charts.forecast.bare_tip", id=record.name, miss=model_miss),
-                    key=_point_key(record),
+                    key=point_key(record),
                 )
             )
 

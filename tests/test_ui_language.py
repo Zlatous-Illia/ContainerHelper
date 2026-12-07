@@ -11,7 +11,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QSize  # noqa: E402
-from PySide6.QtGui import QFont, QFontDatabase  # noqa: E402
+from PySide6.QtGui import QAction, QFont, QFontDatabase  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from shiboken6 import isValid  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
@@ -65,6 +65,11 @@ def texts(top: QWidget):
     # Cell widgets replaced by a refresh are only scheduled for deletion;
     # until then they are still children, in the old language.
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    # Actions are not widgets: the menu bar, the context menus and the keys
+    # of a tab hold text of their own. A menu's title is its action's text.
+    for action in top.findChildren(QAction):
+        yield f"QAction:{action.objectName()}:text", action.text()
+        yield f"QAction:{action.objectName()}:tip", action.toolTip()
     for widget in [top, *top.findChildren(QWidget)]:
         kind = f"{type(widget).__name__}:{widget.objectName()}"
         yield kind + ":tip", widget.toolTip()

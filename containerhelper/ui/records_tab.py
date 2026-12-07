@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QEvent, QPoint, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -28,11 +29,13 @@ from ..formatting import (
     fmt_table_cell,
     unit_suffix,
 )
+from ..charts import point_key
 from ..i18n import tr, tr_n
 from ..model import MetadataModel, Payload
 from ..records import Record, Store, StoreError, forecast, validate
+from .actions import SEPARATOR, Actions, Spec, attach_menu, bind_button
 from .record_dialog import RecordDialog
-from .chart_window import CHART_FORECAST
+from .chart_window import CHART_FORECAST, charts_of
 from .table import (
     SortableItem,
     apply_table_height,
@@ -75,6 +78,22 @@ COLUMNS = (
 #: without this role editing and deleting would hit the wrong record.
 STORE_INDEX_ROLE = Qt.UserRole
 
+#: The tab's actions. Edit, delete and copy act on the selected row and are
+#: keyed to the table: Delete in the table removes a record, and nowhere else.
+#: The File menu's New record (Ctrl+N) is the window's: it shows this tab
+#: first, so the saved record is seen landing in the table.
+NEW = Spec("action.records.new", "records.add.tip")
+EDIT = Spec("action.records.edit", "records.edit.tip", ("Return", "Enter"))
+DUPLICATE = Spec("action.records.duplicate", "action.records.duplicate.tip")
+DELETE = Spec("action.records.delete", "records.delete.tip", (QKeySequence.StandardKey.Delete,))
+COPY = Spec("action.records.copy", "action.records.copy.tip", (QKeySequence.StandardKey.Copy,))
+SHOW = Spec("action.records.show", "action.records.show.tip")
+CHOOSE = Spec("records.choose", "records.choose.tip")
+
+#: Cells of a copied row are joined by a tab: pasted into a spreadsheet,
+#: each lands in its own column.
+TAB = chr(9)
+
 #: The line break in a tooltip. Kept in a constant: the escaping inside the
 #: edit templates for this file has already collapsed once.
 LINE_BREAK = chr(10)
@@ -85,6 +104,9 @@ class RecordsTab(QWidget):
     #: A request to show a chart window, by the window's key. The main window
     #: opens it: the tabs know neither about each other nor about the windows.
     chartRequested = Signal(str)
+    #: A request to show a record's point: the windows that may draw it, the
+    #: most telling first, and the point's key (`charts.point_key`).
+    showRequested = Signal(object, object)
 
     def __init__(
         self,
@@ -130,13 +152,16 @@ class RecordsTab(QWidget):
         #: record is saved, they have nothing to get in each other's way with.
         self._creators: list[RecordDialog] = []
 
+        self.commands = Actions(self)
+
+        # The table before the buttons: it owns the actions they press.
+        # The table's height belongs to the user: it is dragged by the height
+        # grip under the table's own bottom edge.
+        table = with_grip(self._build_table())
         layout = QVBoxLayout(self)
         layout.addLayout(self._build_path_row())
         layout.addLayout(self._build_buttons())
-
-        # The table's height belongs to the user: it is dragged by the height
-        # grip under the table's own bottom edge.
-        layout.addWidget(with_grip(self._build_table()))
+        layout.addWidget(table)
         layout.addWidget(self._build_summary())
         layout.addStretch(1)
         self.retranslate()
@@ -144,6 +169,7 @@ class RecordsTab(QWidget):
     def retranslate(self) -> None:
         """Set every static text in the current language, and rebuild the
         table and the summary in it; sorting, selection and widths stay."""
+        self.commands.retranslate()
         self.path_caption.setText(tr("records.path"))
         self.path_caption.setToolTip(tr("records.path.tip"))
         self.path_label.setToolTip(tr("records.path.backup.tip"))
@@ -176,7 +202,7 @@ class RecordsTab(QWidget):
         row.addWidget(self.path_label, 1)
 
         self.choose_button = QPushButton()
-        self.choose_button.clicked.connect(self._choose_path)
+        bind_button(self.choose_button, self.commands.add(CHOOSE, self._choose_path))
         row.addWidget(self.choose_button)
         return row
 
@@ -322,13 +348,13 @@ class RecordsTab(QWidget):
         row = QHBoxLayout()
         #: Button, title key, tooltip key: `retranslate` sets the text.
         self._action_buttons: list[tuple[QPushButton, str, str]] = []
-        for title, slot, tip in (
-            ("records.add", self._add, "records.add.tip"),
-            ("records.edit", self._edit, "records.edit.tip"),
-            ("records.delete", self._delete, "records.delete.tip"),
+        for title, action, tip in (
+            ("records.add", self.commands.add(NEW, self._add), "records.add.tip"),
+            ("records.edit", self.commands[EDIT.id], "records.edit.tip"),
+            ("records.delete", self.commands[DELETE.id], "records.delete.tip"),
         ):
             button = QPushButton()
-            button.clicked.connect(slot)
+            bind_button(button, action)
             row.addWidget(button)
             self._action_buttons.append((button, title, tip))
 
@@ -352,7 +378,39 @@ class RecordsTab(QWidget):
         setup_table(self.table)
         set_restore_order(self.table, self.refresh)
         self._columns_fitted = False
+
+        for spec, slot in (
+            (EDIT, self._edit),
+            (DUPLICATE, self._duplicate),
+            (DELETE, self._delete),
+            (COPY, self._copy_row),
+            (SHOW, self._show_on_chart),
+        ):
+            self.commands.add(spec, slot, scope=self.table)
+        self.table.itemSelectionChanged.connect(self._refresh_actions)
+        self.menu_at = attach_menu(self.table, self._menu_entries)
         return self.table
+
+    def _menu_entries(self, _position: QPoint):
+        """The table's menu. A right click has already selected the row."""
+        self._refresh_actions()
+        return [
+            self.commands[EDIT.id],
+            self.commands[DUPLICATE.id],
+            self.commands[DELETE.id],
+            SEPARATOR,
+            self.commands[COPY.id],
+            self.commands[SHOW.id],
+            SEPARATOR,
+            self.commands[NEW.id],
+        ]
+
+    def _refresh_actions(self) -> None:
+        """What acts on the selected row is available while there is one."""
+        record = self._selected_record()
+        for spec in (EDIT, DUPLICATE, DELETE, COPY):
+            self.commands[spec.id].setEnabled(record is not None)
+        self.commands[SHOW.id].setEnabled(record is not None and bool(charts_of(record)))
 
     def _apply_headers(self) -> None:
         """The titles of byte columns carry the name of the chosen unit."""
@@ -444,8 +502,12 @@ class RecordsTab(QWidget):
         index = item.data(STORE_INDEX_ROLE)
         return int(index) if index is not None else None
 
-    def _add(self) -> RecordDialog:
-        dialog = self._new_dialog()
+    def _selected_record(self) -> Record | None:
+        index = self._selected_index()
+        return None if index is None else self.store.records[index]
+
+    def _add(self, seed: Record | None = None) -> RecordDialog:
+        dialog = self._new_dialog(seed)
         self._creators.append(dialog)
         dialog.finished.connect(
             lambda code, box=dialog: self._creator_closed(box, code)
@@ -465,6 +527,51 @@ class RecordsTab(QWidget):
         if index is None:
             return
         self.open_record(self.store.records[index])
+
+    def _duplicate(self) -> RecordDialog | None:
+        """Open a new record's window filled from the selected one.
+
+        Nothing is stored until Save: a copy lying in the table at once
+        would be a second identical row, and a forgotten one would count
+        twice in the model. The window holds a copy, not the record: an edit
+        there must not reach the original.
+
+        What belongs to the original copy alone stays behind: the name and
+        the date (two records under one name share a chart point), the left
+        space measured on its volume, and the prediction — stored, not
+        recomputed, it is what the calculation promised for that data, and
+        carried over it would count the original's miss twice.
+        """
+        record = self._selected_record()
+        if record is None:
+            return None
+        return self._add(
+            replace(
+                record,
+                id="",
+                created="",
+                left_bytes=None,
+                predicted_mib=None,
+                predicted_safety_mib=None,
+            )
+        )
+
+    def _copy_row(self) -> None:
+        """The selected row as shown, its cells joined by a tab."""
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return
+        row = rows[0].row()
+        cells = [
+            self.table.item(row, column).text() if self.table.item(row, column) else ""
+            for column in range(self.table.columnCount())
+        ]
+        QGuiApplication.clipboard().setText(TAB.join(cells))
+
+    def _show_on_chart(self) -> None:
+        record = self._selected_record()
+        if record is not None and charts_of(record):
+            self.showRequested.emit(charts_of(record), point_key(record))
 
     def _delete(self) -> None:
         index = self._selected_index()
@@ -570,6 +677,7 @@ class RecordsTab(QWidget):
             self._columns_fitted = True
         # The summary counts every copy record — the same set the table shows.
         self._refresh_summary(self.store.records)
+        self._refresh_actions()
 
     def _refresh_summary(self, records: list[Record]) -> None:
         from ..records import metadata_points, slack_samples

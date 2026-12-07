@@ -46,6 +46,11 @@ def launch_elevated(executable: str, arguments: list[str], workdir: Path) -> boo
     return False
 
 
+def reveal(path: str) -> bool:
+    """There is no one file manager to ask here: could not."""
+    return False
+
+
 def ui_locale() -> str | None:
     """The process locale: there is no separate UI language to ask for."""
     try:

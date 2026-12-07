@@ -170,7 +170,11 @@ callbacks; the tabs know nothing about each other and talk through signals via
 the window. `ui/table.py` is the shared table behavior (three-state sorting,
 manual width, height grip, header tooltips), and along with it the behavior of
 input fields: validators (`digits_only`, `plain_text`), width fitting and
-wrapped labels (`wrapped`).
+wrapped labels (`wrapped`). `ui/actions.py` is the registry of commands: one
+`QAction` per id (the catalog key of its menu text), shared by the button,
+held as `commands` (not `actions`: that would shadow `QWidget.actions()`),
+the context menu, the menu bar and the key; see SPEC "Menus, context menus
+and keys".
 
 Record edit windows are modeless: `RecordsTab` keeps a registry of the open
 ones (`_editors` by `id(record)`, `_points` by container size for new
@@ -403,6 +407,20 @@ measurements are in the "Charts" section of SPEC.
 - **The grid's columns are shared by all rows.** The rows are independent
   splitters, and without broadcasting the widths a boundary moved in one row
   leaves the others as they were: the grid stops being a grid.
+- **Two live actions on one key fire neither**, and Qt says nothing. A key
+  is scoped: a table's (`Actions.add(..., scope=table)`) lives while the
+  table has the focus, a tab's while the tab is shown, the menu bar's on
+  every tab. So a key that means different things on different tabs never
+  goes into the menu bar, and Delete or Ctrl+C belong to a table, not to a
+  tab, or they take the key from the text field next to it.
+  `tests/test_ui_actions.py` checks it.
+- **A command is one action, not a copy per place.** A button is bound to
+  the action (`bind_button`) and follows its "available"; a check box and
+  its View item are one state (`bind_check`). Enabling the button instead of
+  the action leaves the same command greyed out in the menu.
+- **A table reports a mouse right click in its viewport's coordinates.**
+  `rowAt` wants exactly those; the menu is mapped to the screen from the
+  viewport, not from the table, or it opens a header's height off.
 - **A button's `clicked` arrives with a boolean argument.** A lambda without a
   dummy first parameter receives it in its first name — the button is pressed
   and does nothing, silently.
@@ -461,7 +479,8 @@ The suite runs headless on synthetic data. These need a person, VeraCrypt and
 a mounted volume: the VeraCrypt headers 262 144 B and the one-cluster NTFS
 tail (measured only at 4 KiB; 327 680 B `container − capacity` is expected at
 64 KiB), reading a real volume,
-whether the prediction hits reality, the layout and readability of the window.
+whether the prediction hits reality, the layout and readability of the window,
+Show in Explorer and keys pressed for real.
 
 The copy-slack collection was run on a live machine twice: the first time
 halfway (four file sets failed at unmounting), after the fixes in full, thirty
