@@ -1608,14 +1608,34 @@ boxes in the window header and their View items are one state.
 - Calibration, the coverage table: Measure… or Re-measure…, Use factory or
   Restore own — what the row's buttons do — and Show on chart. The copy-slack
   table: Show on chart, Delete…. These tables select nothing; the row is the
-  one under the mouse. A menu opened from the keyboard (the Menu key) gives
-  its position in other coordinates and is not checked yet.
+  one under the mouse.
 
-**Show on chart** opens the window that draws the measurement and describes
-its point in the line under the charts, as a click on the point does. It
-does not mark, pan or zoom to the point: a point outside the zoom or in a
-hidden series is described but not seen — that is left for later. The
-window is found by the points themselves: a copy-slack measurement holds a
+**A menu opened from the keyboard** (the Menu key, Shift+F10) is about the
+current row: the one the focus frame stands on, which a table that selects
+nothing still has. Without a current row the first one becomes current —
+not selected — so the frame shows what the menu speaks of. Qt hands the
+keyboard menu a position in the table's own coordinates, taken from the
+current cell, while a mouse click comes in the viewport's; read as a click,
+the menu spoke of the row a header's height below the current one, and with
+no current row, of whichever row stood in the middle.
+
+**Show on chart** opens the window that draws the measurement, describes
+its point in the line under the charts, as a click on the point does, and
+brings the point into view: it is ringed, its series comes back if a legend
+click hid it, and every chart that has it zooms in on it — the point in the
+middle of a quarter of the full view, so its neighbours stay in frame. A
+zoom that already holds the point stays: the person chose it. Charts with a
+shared X axis take the X of the first one; the neighbour keeps its own Y
+when the point is already in its frame — the residuals keep their scale
+under the zoomed curve. A chart of categories — the forecast misses — is
+not zoomed, only ringed: a quarter of three records is narrower than one
+bar, and a bar cut off from its zero lies about its length. A detached
+chart's window is raised, since the point is there. Described but not seen
+was the old behaviour: a point outside the zoom or in a hidden series was
+told about, and the person had to find it. The ring is screen only, like
+the crosshair, and follows a click on another point; it leaves with the
+point when fresh data no longer has it. The window is found by the points
+themselves: a copy-slack measurement holds a
 prediction, yet the forecast chart draws copy records only, so a rule from
 the record's fields alone would open a window without it. A coverage row
 shows the point the model uses there: the own one unless it is disabled,
@@ -1636,7 +1656,10 @@ plus Ctrl+1…4 for the tabs, as in a browser. Each key is scoped:
   screen or in one table.
 
 A chart window takes Ctrl+C and Ctrl+S for Copy image and Save image, for
-the chart the mouse last touched; a detached chart's window does not yet.
+the chart the mouse last touched; a detached chart's window takes them for
+its own chart. It needs actions of its own: a key is live only in the window
+that holds its action, and the shared window's stay behind when a chart
+leaves it.
 Exit has no key on Windows: Qt's standard Quit is empty there, and Alt+F4
 closes the window anyway.
 

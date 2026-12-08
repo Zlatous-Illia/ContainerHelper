@@ -200,6 +200,12 @@ class DetachedChart(QWidget):
         # There is no return button here: it sits on the chart itself, in the
         # corner, and a second one at the bottom would say the same thing.
         layout.addLayout(row)
+        # The shared window's keys are live in that window alone: a shortcut
+        # belongs to the window that holds its action. Here the chart being
+        # looked at is the only one, so it is the one copied.
+        self.commands = Actions(self)
+        self.commands.add(COPY_IMAGE, lambda: self.view.copy_image())
+        self.commands.add(SAVE_IMAGE, lambda: self.view.save_image())
         self.retranslate()
 
         #: How much of the window is taken by things other than the chart.
@@ -215,6 +221,7 @@ class DetachedChart(QWidget):
     def retranslate(self) -> None:
         """The check boxes. The window title is made of chart data, and the
         shared window sets it on every refresh."""
+        self.commands.retranslate()
         self.sync_check.setText(tr("chart.sync"))
         self.sync_check.setToolTip(tr("chart.sync.tip"))
         self.cross_check.setText(tr("chart.cross"))
@@ -700,14 +707,32 @@ class ChartWindow(QWidget):
                 return
 
     def select(self, key: object) -> bool:
-        """Describe the point with this key in the line under the charts.
+        """Describe the point with this key and bring it into view.
 
-        What a click on the point does, asked from outside: «Show on chart»
-        on a tab. False if no chart of the window has the point.
+        What a click on the point does, asked from outside — «Show on chart»
+        on a tab — and more: the point is ringed, its series comes back if
+        hidden, and every chart that has it zooms in on it unless its zoom
+        already holds it. A detached chart's window is raised: the point is
+        there, not in this one. False if no chart of the window has the
+        point.
         """
         self._picked = key
         self._refresh_detail()
-        return self._picked is not None
+        if self._picked is None:
+            return False
+        # Charts with a shared X take it from the first that has the point:
+        # zoomed one by one, the second would move the first's X again —
+        # past a zoom the person chose that already held the point.
+        led = False
+        for index, view in enumerate(self.views):
+            linked = self._link_x and self._is_synced(view)
+            if not view.focus_point(key, zoom=not (linked and led)):
+                continue
+            led = led or linked
+            if index in self._windows:
+                self._windows[index].raise_()
+                self._windows[index].activateWindow()
+        return True
 
     def _refresh_detail(self) -> None:
         """Update the description of the selected point from fresh data.
@@ -724,9 +749,15 @@ class ChartWindow(QWidget):
                 for point in series.points:
                     if point.key is not None and point.key == self._picked:
                         self.detail.setText(point.tip.replace("\n", "   ·   "))
+                        self._mark(self._picked)
                         return
         self._picked = None
         self.detail.setText("")
+        self._mark(None)
+
+    def _mark(self, key: object) -> None:
+        for view in self.views:
+            view.mark(key)
 
     def set_unit(self, unit: Unit) -> None:
         self._unit = unit
@@ -958,6 +989,7 @@ class ChartWindow(QWidget):
     def _on_picked(self, key: object, tip: str) -> None:
         self._picked = key
         self.detail.setText(tip.replace("\n", "   ·   "))
+        self._mark(key)
 
     # --- saving the layout -------------------------------------------------
 

@@ -47,9 +47,12 @@ from containerhelper.ui.chart_window import (  # noqa: E402
     CHART_FORECAST,
     CHART_NTFS,
     CHART_SLACK,
+    COPY_IMAGE,
+    SAVE_IMAGE,
     ChartWindow,
     EvenHandle,
 )
+from containerhelper.ui.actions import sequences  # noqa: E402
 
 
 def sample_chart() -> Chart:
@@ -708,6 +711,52 @@ class DetachTests(unittest.TestCase):
         first.resize(640, 300)
         mouse(first, QMouseEvent.MouseMove, Qt.NoButton, middle_of(first))
         self.assertIsNotNone(second._linked_x)
+
+    def test_show_on_chart_centres_the_point_in_a_quarter(self):
+        key = 4096 * MIB
+        self.assertTrue(self.window.select(key))
+        for view in self.window.views:
+            self.assertEqual(view._marked, key)
+        first = self.window.views[0]
+        _series, point = first._find(key)
+        frame = first.frame()
+        self.assertAlmostEqual(frame.x.share(point.x), 0.5, places=6)
+        self.assertAlmostEqual(frame.y.share(point.y), 0.5, places=6)
+
+    def test_show_on_chart_keeps_a_zoom_that_holds_the_point(self):
+        view = self.window.views[0]
+        view.resize(640, 400)
+        held = view.frame().x.scaled(1.5)
+        view._x = held
+        self.window.select(4096 * MIB)
+        self.assertEqual(view.x_span(), held)
+
+    def test_show_on_chart_raises_a_detached_window(self):
+        self.window.detach(2)
+        detached = self.window._windows[2]
+        with mock.patch.object(detached, "raise_") as raised:
+            self.window.select(4096 * MIB)
+        raised.assert_called_once()
+
+    def test_the_ring_is_not_in_a_saved_image(self):
+        view = self.window.views[0]
+        self.window.select(4096 * MIB)
+        with mock.patch.object(view, "_render_mark") as ring:
+            view.image()
+        ring.assert_not_called()
+
+    def test_a_detached_window_takes_copy_and_save_keys(self):
+        """The shared window's keys are live in that window only."""
+        self.window.detach(1)
+        detached = self.window._windows[1]
+        view = self.window.views[1]
+        for spec, method in ((COPY_IMAGE, "copy_image"), (SAVE_IMAGE, "save_image")):
+            action = detached.commands[spec.id]
+            self.assertIn(action, detached.actions())
+            self.assertEqual(action.shortcuts(), sequences(spec.keys))
+            with mock.patch.object(view, method) as called:
+                action.trigger()
+            called.assert_called_once()
 
     def test_a_single_chart_window_offers_no_detaching(self):
         """A single chart has nothing to be detached from."""
