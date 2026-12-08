@@ -30,6 +30,11 @@ def mounted_drives() -> list[str]:
     return []
 
 
+def network_drive(path: Path) -> str | None:
+    """No drive letters, so none mapped to a share."""
+    return None
+
+
 def volume_filesystem(root: str) -> str:
     return ""
 
@@ -67,6 +72,15 @@ def ui_locale() -> str | None:
 def no_window_options() -> dict[str, object]:
     """No console window pops up for a child process here."""
     return {}
+
+
+def autostart_command() -> str | None:
+    """No Run key here; the Linux and macOS steps bring their own."""
+    return None
+
+
+def set_autostart(command: str | None) -> bool:
+    return False
 
 
 # --- a file held open as a sign of life ------------------------------------

@@ -1252,6 +1252,21 @@ The prompt is answered before the launch returns: a declined prompt is a
 failed launch, said at once, and the job's folder, holding only the plan, is
 removed.
 
+**A folder on a mapped network drive is refused before the prompt.** A
+drive letter mapped to a share belongs to the logon session that mapped it,
+and a process started through UAC lives in another one: the worker would not
+see the data folder or the working folder, would write no event, and the
+window would learn of it only after `START_GRACE`, as of a worker that never
+started. So a window without rights asks the drive type of both folders'
+letters (`system.network_drive`) and refuses, naming the folder and the
+letter. A window that has rights starts the worker in its own session, where
+the letter is there for both, and asks nothing. Rejected: warning and going
+on (the run fails a minute later all the same), and putting the share's UNC
+path into the plan instead of the letter — the elevated session may lack the
+credentials to the share, and whether it does is not known before the
+worker tries. A UNC path the person chose themselves is not refused: there
+is no letter to lose.
+
 **The plan in the arguments, not in a file.** A file can be replaced between
 the UAC prompt and the reading, and the worker runs with rights. The plan is
 compact JSON in base64: the job id, the data folder, the working folder, the
@@ -1323,14 +1338,15 @@ next start, and their measurements, put again, supersede themselves.
 running in the background, or stay. Stop writes `cancel`, and the window
 closes once the worker has ended. In the background the window closes at
 once and stops following the job; the worker goes on alone, and what it
-measures waits in the job's events for the window's next start. A new
+measures waits in the job's events for the window's next start. With the
+tray (see "Tray, one window, starting with Windows") the background is the
+tray instead: the dialog only hides and goes on following the job, each
+measurement reaching the store as it arrives, and the end is told by a tray
+message; the question says which of the two the background means. A new
 collection is refused while any job's lock is held: a second worker would
 sweep the first one's containers as orphans, take the same drive letter and
 measure the other's volume. Asked again after Stop, the question still
-offers the background — a full format may take minutes. Until the
-tray (item 8 of the plan) this is the only way to keep a long collection
-running without the window; with the tray, "in the background" becomes
-hiding to it.
+offers the background — a full format may take minutes.
 
 **A window's start takes up the jobs** (`jobs.survey`), once it is painted:
 
@@ -1373,10 +1389,10 @@ hiding to it.
   the prompt open still. A folder whose name is not a job id is not ours and
   is left alone.
 
-Two copies of the program on one data folder can still trip over each
-other: one may carry a job another is about to archive. That is left to the
-single instance (item 8 of the plan), which removes the second copy
-altogether.
+Two copies of the program on one data folder would trip over each other:
+one may carry a job another is about to archive. They cannot both run: the
+second launch on a folder opens no window and so never surveys it (see
+"Tray, one window, starting with Windows").
 
 ### Automatic collection of copy slack
 
@@ -1740,7 +1756,7 @@ and container creation.
 |---|---|
 | File | Select sources… (Ctrl+O), Add sources…, New record… (Ctrl+N), Records file…, Exit |
 | View | the four tabs (Ctrl+1…4), Full-height tables, Remember tab, Charts ▸ the four windows |
-| Tools | Collect automatically…, Disable all own measurements…, Log… |
+| Tools | Collect automatically…, Disable all own measurements…, Log…, Start with Windows, Exit when the window closes |
 | Help | Check for updates…, Check at startup, once a day, About ContainerHelper, About Qt |
 
 Select, Add, New record and Records file repeat a tab's button, but show
@@ -1875,6 +1891,73 @@ click), and a link opens in the browser on a click only if it is `https:` —
 a Windows protocol handler such as `ms-msdt:` is not something release notes
 get to launch. An `html_url` that is not `https://` is replaced by the
 releases page.
+
+## Tray, one window, starting with Windows
+
+**The tray.** The program keeps an icon in the notification area while it
+runs. Closing the window hides it there, and the program goes on: a
+collection left in the background is followed from it (see "Collection
+worker"). The first time, a tray message says where the window went. The
+icon's menu: Show window, Collection progress… (the collection dialog,
+shown again), Stop collection (asked first: a misclick would end hours of
+work), Exit — the File menu's own action. A click on the icon shows the
+window. The end of a followed collection, finished or cut short, is a tray
+message when its dialog is not on screen. While a modal window is open the
+tray's menu still works: Collection progress… then brings the open dialog
+forward rather than opening it a second time, and Exit brings the modal
+window forward rather than asking its question inside the one already
+asked.
+
+**Exit** — File, Exit or the icon's Exit — ends the program. With a
+collection still followed it asks the close question in its no-tray form:
+stop it, leave it running without the program, or stay. Either way the
+program ends at once; the worker stops by itself between steps, carrying a
+started VeraCrypt call through, and what it measured is carried at the next
+start. Waiting for the worker, as the dialog's Stop does, would keep an
+exited program alive with no window to show it.
+
+**Exit when the window closes** (Tools) turns the tray's part of closing
+off: closing the window then is Exit. Off unless the person turns it on.
+Where there is no notification area at all, closing is always Exit —
+otherwise the window would vanish with no way back.
+
+**One window per data folder.** Two copies on one data folder write over
+each other's `Records.json`, and both would take up the same collection job
+at their start. So the first copy holds `instance.lock` in the data folder
+open without sharing, as the worker holds its `lock`, and Windows lets go of
+it however the process ends. A second launch on the folder finds the file
+held, opens no window — and so surveys no job — asks the first copy to show
+its window through a `QLocalServer` named after the folder, and ends. The
+file decides, not the server: on Windows two `QLocalServer`s listen on one
+name without complaint, so two launches in the same moment would both
+"win" a server. A first copy that does not answer (another user's) is said
+in a message. Copies on different data folders share nothing and are left
+alone. A lock file that cannot be made for any other reason does not stop
+the program: it starts unguarded, and the log says so once it is started.
+While the program runs, the held `instance.lock` cannot be copied: a backup
+of the data folder taken then skips or fails on that one file, which holds
+nothing.
+
+**Starting with Windows** (Tools) writes the current user's `Run` key: the
+program runs without rights, so neither writing the key nor the start at
+sign-in needs a prompt. The value holds this copy's command with `--tray`,
+which starts it hidden in the tray, and `--data` with the data folder, so a
+folder chosen by hand outside the portable one is found again. The folder
+is made absolute, not resolved: resolving turns a mapped drive into its UNC
+path, and the collection's network-drive refusal would no longer see it. From the
+sources the command puts the package on the path itself, through
+`pythonw.exe`: Windows runs the key from no particular folder and would
+otherwise open a console for the day. The truth is the registry, not
+`settings.ini`: the item is ticked when the key starts this very copy. A key
+that starts another copy — a portable folder that moved, a second copy — is
+not ticked, and its tooltip names the command; ticking points the key here.
+A second copy started this way while the first one runs ends quietly,
+without raising the first one's window.
+
+**Started hidden, nothing pops up.** What the start finds is said from the
+tray: carried measurements are a tray message, a live collection is
+followed with its dialog hidden (Collection progress… shows it), and a new
+release the automatic check found waits until the window is shown.
 
 ## Log
 

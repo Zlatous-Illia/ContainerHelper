@@ -207,6 +207,7 @@ class MnemonicUniquenessTests(WindowFixture):
             )
         ]
         found["slack"] = [calibration[calibration_tab.SHOW.id], calibration[calibration_tab.REMOVE.id]]
+        found["tray"] = window.tray.menu.actions()
         return found
 
     def test_every_item_has_its_own_letter_in_every_language(self):

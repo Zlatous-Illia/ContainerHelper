@@ -67,6 +67,18 @@ class Fixture(unittest.TestCase):
         return self.window.settings.value(key)
 
 
+class HiddenTests(Fixture):
+    """Started hidden in the tray, the automatic check pops nothing up: the
+    release waits until the window is shown."""
+
+    def test_the_release_waits_for_the_window(self):
+        self.window.tray_available = lambda: True
+        self.run_check(manual=False)
+        self.assertIsNone(self.dialog())
+        self.window.bring_up()
+        self.assertIsNotNone(self.dialog())
+
+
 class MenuTests(Fixture):
     def test_help_holds_the_check_and_the_switch(self):
         texts = [a.text() for a in self.window._menus["menu.help"].actions()]
