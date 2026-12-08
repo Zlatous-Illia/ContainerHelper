@@ -1579,7 +1579,7 @@ and container creation.
 |---|---|
 | File | Select sources… (Ctrl+O), Add sources…, New record… (Ctrl+N), Records file…, Exit |
 | View | the four tabs (Ctrl+1…4), Full-height tables, Remember tab, Charts ▸ the four windows |
-| Tools | Collect automatically…, Disable all own measurements… |
+| Tools | Collect automatically…, Disable all own measurements…, Log… |
 | Help | Check for updates…, Check at startup, once a day, About ContainerHelper, About Qt |
 
 Select, Add, New record and Records file repeat a tab's button, but show
@@ -1715,6 +1715,73 @@ a Windows protocol handler such as `ms-msdt:` is not something release notes
 get to launch. An `html_url` that is not `https://` is replaced by the
 releases page.
 
+## Log
+
+The program writes down what it does with files and data, in
+`data\logs\`, one file per day:
+
+- `journal-YYYY-MM-DD.log` — the work: each VeraCrypt command with its exit
+  code, each collection step and what it measured or why not, the start and
+  end of a collection, and every change a save made to `Records.json` and
+  `Calibration.json` — added, removed, or changed with the fields that moved.
+  One line per event, the time first;
+- `errors-YYYY-MM-DD.log` — errors only: the text, the traceback and one
+  line about the environment (program version, Windows build, Python,
+  VeraCrypt version once a collection named it). Plain text, read by eye
+  and attached to an issue as it is. The journal gets a line in the error's
+  place that names this file and the error's time;
+- `crash-<time>.txt` — `faulthandler`'s Python stack of every thread, for
+  the death of the process itself (Qt, `ctypes`), which no Python handler
+  hears. The file is opened at start and removed at a clean exit if it is
+  empty; empty ones left by a killed process go at the next start. On
+  Windows `faulthandler` also writes for an exception the process survives
+  — a COM or RPC error inside a shell call — so such a file can outlive a
+  clean exit; it then ends with a line saying the process exited normally,
+  or it would read as a crash.
+
+A minidump was turned down: unreadable without a debugger and symbols, no
+Python stack in it, tens of MiB — and a snapshot of memory may hold a
+password.
+
+**A password never reaches the disk.** Every line passes through one
+filter: the value after `/password`, `/p`, `/pim` and `/tokenpin` is
+masked, whether it comes as a command, a command line or a traceback that
+quotes one — with `-` for `/`, `:` or `=` after the switch, quotes and
+escaped quotes inside them. `/keyfile` stays: it is a path, not the key.
+
+The changes are the difference between what the files held after the last
+load or save and what this save writes, not a line per call that changed
+the lists: the lists are changed in a dozen places, and a log fed by each
+would miss the one nobody remembered. A record is named by its id, and a
+measurement, which has none, by its size and file set; order alone is no
+change. The move of measurements out of an old single-file store is
+written once, when it is read: the save after it starts from the moved
+state. So is a records file that could not be read and was started empty.
+
+The log's own words are English whatever the interface speaks: a log is
+read by whoever answers an issue. An error text the person was shown is
+quoted as shown, in the interface language — reworded, it would lose what
+the person saw.
+
+Each line opens, appends and closes the file: the window and the elevated
+collection worker write into one folder, and a line written is on disk even
+if the process dies a moment later. A disk that refuses the line loses the
+line, not the work.
+
+**Keeping.** By default every file is kept. Tools → Log… shows the folder,
+opens it, and takes a term: «Хранить файлы журнала, дней» ("Keep log files,
+days"), a number typed or stepped from 0 to 365; 0 — shown as a word, since
+"0 days" reads as "delete everything" — keeps every file. Not a list of ready
+values: only the person knows how far back they may need to look. The
+term takes effect when the window closes, not as it is typed: typing 30
+passes through 3, and a cleanup at 3 would delete for good what was meant
+to be kept for a month. Files
+older than the term are deleted by the date in their name, not their file
+time, which a copied folder changes; files that are not ours are not
+touched. The cleanup runs at start, when a new term is set, and once a day —
+checked on every line and every hour, since a window may live in the tray
+for weeks.
+
 ## Portable data folder
 
 The program is designed for a folder that is carried around whole:
@@ -1730,7 +1797,12 @@ ContainerHelper\
     settings.ini          window, columns, heights, sortings, units,
                           showing hidden items in the picker,
                           geometry of the chart windows,
-                          path to VeraCrypt and the folder for containers
+                          path to VeraCrypt and the folder for containers,
+                          how long log files are kept
+    logs\
+      journal-YYYY-MM-DD.log   what the program did with files and data
+      errors-YYYY-MM-DD.log    errors, with traceback and environment
+      crash-<time>.txt         the stack of a process that died
 ```
 
 The registry is not touched at all: the settings lie in `settings.ini` next to

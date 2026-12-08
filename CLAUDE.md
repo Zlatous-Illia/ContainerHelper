@@ -163,6 +163,14 @@ check may show. No Qt; the network call is a substitutable function, and
 downloaded. A tag `vX.Y.Z` and a release are published only with the
 owner's explicit go-ahead for that release.
 
+**`journal.py`** — the log in `data\logs\`: the work journal, the errors
+file with traceback and environment, `faulthandler`'s crash file, the
+cleanup by term, and `redact`, which every line passes through — a
+password, PIM or `/password` value never reaches the disk. No Qt; one
+journal per process (`journal.current()`), started by `ui.main` only, so
+tests write nothing unless they ask. `Store`, `VeraCrypt` and `Collector`
+log through a `log` field that defaults to `journal.note`.
+
 **`i18n.py`** — UI text by key: `tr`, `tr_n` (plural forms by the rule
 of the language), `set_language`. English is the reference and the fallback.
 The first launch speaks the Windows UI language if it is shipped, English

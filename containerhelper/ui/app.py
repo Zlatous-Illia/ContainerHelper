@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QSettings, qVersion
+from PySide6.QtCore import QByteArray, QEvent, QSettings, QTimer, qVersion
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __version__, charts, updates
+from .. import __version__, charts, journal, updates
 from ..fileset import FILE_SETS
 from ..formatting import DEFAULT_UNIT, UNITS, unit_by_key
 from ..i18n import LANGUAGES, REFERENCE, catalog, current, meta, tr
@@ -53,6 +53,7 @@ from .language import APPLIED, apply_language, load_language, repeated_change
 from .path_picker import PickerState
 from .model_tab import ModelTab
 from .records_tab import CHOOSE as RECORDS_CHOOSE, NEW as RECORDS_NEW, RecordsTab
+from .journal_dialog import JournalDialog, stored_keep_days
 from .update_check import UpdateCheck, UpdateDialog
 from .table import (
     TextComboBox,
@@ -170,6 +171,7 @@ VIEW_CHARTS = {
     CHART_FORECAST: Spec("action.chart.forecast"),
     CHART_CALC: Spec("action.chart.calc"),
 }
+JOURNAL = Spec("action.tools.journal")
 CHECK_UPDATES = Spec("action.help.updates")
 AUTO_UPDATES = Spec("action.help.updates.auto", "app.updates.auto.tip", checkable=True)
 ABOUT = Spec("action.help.about")
@@ -653,6 +655,8 @@ class MainWindow(QMainWindow):
         tools_entries = [
             self.calibration_tab.commands[COLLECT.id],
             self.calibration_tab.commands[RESET_ALL.id],
+            SEPARATOR,
+            add(JOURNAL, self.show_journal),
         ]
         auto_updates = add(AUTO_UPDATES)
         auto_updates.toggled.connect(
@@ -678,6 +682,12 @@ class MainWindow(QMainWindow):
         self._menus["menu.view"].addSeparator()
         self._menus["menu.view"].addMenu(charts_menu)
         self._menus[CHARTS_MENU] = charts_menu
+
+    def build_journal_dialog(self) -> JournalDialog:
+        return JournalDialog(journal.logs_dir(self.data_dir), self.settings, self)
+
+    def show_journal(self) -> None:
+        self.build_journal_dialog().exec()
 
     def _on_tab(self, tab_id: str, action) -> None:
         """Show the tab, then do what its button does."""
@@ -983,6 +993,36 @@ def main() -> int:
     # before the window knows its stored language.
     load_language(current())
     window = MainWindow()
+    crash = start_journal(window)
     window.show()
     window.check_updates_if_due()
-    return app.exec()
+    code = app.exec()
+    journal.note("exit")
+    crash.stop()
+    return code
+
+
+#: How often an idle window checks whether a new day calls for a cleanup.
+JOURNAL_TICK_MS = 60 * 60 * 1000
+
+
+def start_journal(window: MainWindow) -> journal.CrashDump:
+    """The log of this process: lines, uncaught errors and a crash dump.
+
+    Here and not in the window: tests build windows by the hundred, and
+    each would write a log and take over `faulthandler`.
+    """
+    directory = journal.logs_dir(window.data_dir)
+    running = journal.Journal(directory, keep_days=stored_keep_days(window.settings))
+    journal.set_current(running)
+    journal.install_hooks()
+    crash = journal.CrashDump(directory)
+    crash.start()
+    running.write(f"start ContainerHelper {__version__}, data {window.data_dir}")
+    # The window may live in the tray for weeks: the cleanup cannot wait for
+    # the next line to be written.
+    timer = QTimer(window)
+    timer.setInterval(JOURNAL_TICK_MS)
+    timer.timeout.connect(running.tick)
+    timer.start()
+    return crash

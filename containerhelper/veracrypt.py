@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
-from . import system
+from . import journal, system
 from .i18n import tr, tr_n
 from .sizes import (
     cluster_size,
@@ -450,6 +450,22 @@ class VeraCrypt:
     #: Pause between polls. Replaced so that a test does not really sleep.
     pause: Callable[[float], None] = staticmethod(time.sleep)
     volumes: Volumes = field(default_factory=Volumes)
+    #: Where each command goes, the password masked, with its exit code.
+    log: Callable[[str], None] = staticmethod(journal.note)
+
+    def _run(self, command: Sequence[str], timeout: int) -> int:
+        """Run a command and log it. The code means nothing by itself — see
+        the module — but next to the facts it tells what VeraCrypt said."""
+        shown = subprocess.list2cmdline(
+            journal.redact_command([str(item) for item in command])
+        )
+        try:
+            code = self.run(command, timeout)
+        except VeraCryptError as exc:
+            self.log(f"run {shown} -> {exc}")
+            raise
+        self.log(f"run {shown} -> {code}")
+        return code
 
     # --- operations --------------------------------------------------------
 
@@ -460,7 +476,7 @@ class VeraCrypt:
         dynamic: bool = True,
         quick: bool = True,
     ) -> None:
-        code = self.run(
+        code = self._run(
             create_command(
                 self.install, path, size_bytes, self.password, dynamic, quick
             ),
@@ -482,7 +498,7 @@ class VeraCrypt:
             )
 
     def mount(self, path: Path, letter: str) -> None:
-        code = self.run(
+        code = self._run(
             mount_command(self.install, path, letter, self.password), MOUNT_TIMEOUT
         )
         self._await_letter(
@@ -521,7 +537,7 @@ class VeraCrypt:
                 if self._letter_gone(letter, 0.0):
                     return
             last = attempt + 1 == UNMOUNT_ATTEMPTS
-            code = self.run(
+            code = self._run(
                 unmount_command(self.install, letter, force_last and last),
                 MOUNT_TIMEOUT,
             )

@@ -13,11 +13,13 @@ import json
 import os
 import re
 import shutil
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
+from . import journal
 from .factory import FactoryPoint, FactorySample, factory_data
 from .fileset import FILE_SETS
 from .formatting import size_label
@@ -1003,6 +1005,68 @@ def _read_json(path: Path) -> dict[str, Any]:
     return raw
 
 
+def _record_label(data: dict[str, Any]) -> str:
+    """A record in a log line: its id, else what tells it from its kin."""
+    if data.get("id"):
+        return f'"{data["id"]}"'
+    label = f'{data.get("container_mib")} MiB'
+    return f'{label} {data["fileset"]}' if data.get("fileset") else label
+
+
+def _pair_key(data: dict[str, Any]) -> tuple[Any, ...]:
+    if data.get("id"):
+        return ("id", data["id"])
+    return ("size", data.get("container_mib"), data.get("fileset", ""))
+
+
+def describe_changes(
+    before: Sequence[dict[str, Any]], after: Sequence[dict[str, Any]]
+) -> list[str]:
+    """What a save changed, a line per record: added, removed or changed.
+
+    A record gone and one come with the same id — or, without an id, the
+    same size and file set — is one record changed, and the line names the
+    fields that moved. Order alone is no change.
+    """
+    def text(data: dict[str, Any]) -> str:
+        return json.dumps(data, ensure_ascii=False, sort_keys=True)
+
+    # Each record is dumped once: a reorder of hundreds would otherwise dump
+    # them pairwise.
+    unmatched = Counter(text(data) for data in after)
+    left = []
+    for data in before:
+        key = text(data)
+        if unmatched[key]:
+            unmatched[key] -= 1
+        else:
+            left.append(data)
+    right = []
+    for data in after:
+        key = text(data)
+        if unmatched[key]:
+            unmatched[key] -= 1
+            right.append(data)
+
+    lines: list[str] = []
+    for data in left:
+        twin = next(
+            (item for item in right if _pair_key(item) == _pair_key(data)), None
+        )
+        if twin is None:
+            lines.append(f"removed {_record_label(data)}: {text(data)}")
+            continue
+        right.remove(twin)
+        moved = [
+            f"{name} {data.get(name)!r} -> {twin.get(name)!r}"
+            for name in sorted({*data, *twin})
+            if data.get(name) != twin.get(name)
+        ]
+        lines.append(f"changed {_record_label(twin)}: " + ", ".join(moved))
+    lines += [f"added {_record_label(data)}: {text(data)}" for data in right]
+    return lines
+
+
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     """Atomic write with a single .bak backup."""
     text = json.dumps(payload, ensure_ascii=False, indent=2)
@@ -1037,6 +1101,8 @@ class Store:
     #: Where the measurements went. Empty means the neighbouring file with the
     #: fixed name.
     calibration_path: Path | None = None
+    #: Where a save tells what it changed, one line per record.
+    log: Callable[[str], None] = staticmethod(journal.note)
 
     def __post_init__(self) -> None:
         self.path = Path(self.path)
@@ -1048,6 +1114,17 @@ class Store:
         #: yet been written to their own place. While that is so, the old file
         #: holds a copy of them.
         self.migrated = False
+        #: What the files held after the last load or save. A save logs the
+        #: difference from it, not the calls that led there: the lists are
+        #: changed in a dozen places, and a log fed by each of them would miss
+        #: the one nobody remembered.
+        self._saved = self._snapshot()
+
+    def _snapshot(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        return (
+            [record.to_json() for record in self.records],
+            [record.to_json() for record in self.calibration],
+        )
 
     @property
     def backup_path(self) -> Path:
@@ -1097,6 +1174,13 @@ class Store:
             calibration_path=points_path,
         )
         store.migrated = bool(legacy)
+        if legacy:
+            # The snapshot is taken after the move, so the save that follows
+            # does not tell it: said here, once.
+            store.log(
+                f"{path.name}: {len(legacy)} measurements found in the old"
+                f" single-file store, moved to {points_path.name}"
+            )
         return store
 
     def save(self) -> None:
@@ -1120,6 +1204,14 @@ class Store:
                 },
             )
         self.migrated = False
+        saved = self._snapshot()
+        for name, before, after in (
+            (self.path.name, self._saved[0], saved[0]),
+            (self.calibration_path.name, self._saved[1], saved[1]),
+        ):
+            for line in describe_changes(before, after):
+                self.log(f"{name}: {line}")
+        self._saved = saved
 
     def calibration_records(
         self, profile: VolumeProfile = DEFAULT_PROFILE

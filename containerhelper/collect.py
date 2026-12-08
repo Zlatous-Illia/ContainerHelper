@@ -26,6 +26,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Sequence
 
+from . import journal
 from .fileset import PAYLOAD_DIR, FileSet, generate
 from .formatting import UNIT_AUTO, fmt_both, fmt_with_unit, size_label
 from .i18n import tr
@@ -731,6 +732,36 @@ def _measure_slack(
 # --- the whole collection --------------------------------------------------
 
 
+def describe_step(step: Step) -> str:
+    """A step in a log line: the size, what goes on the volume, how made."""
+    what = f"file set {step.key}" if step.fileset is not None else "empty"
+    how = "dynamic, quick" if step.dynamic and step.quick else "normal, full"
+    check = ", self-check" if step.self_check else ""
+    return f"{step.container_mib} MiB {what} ({how}{check})"
+
+
+def describe_result(result: StepResult) -> str:
+    """The outcome in a log line: the numbers measured, or why not."""
+    if result.skipped:
+        return f"skipped, {result.error}"
+    parts = []
+    measurement = result.measurement
+    if measurement is not None:
+        parts.append(
+            f"mounted {measurement.mounted_bytes} B, empty free"
+            f" {measurement.empty_free_bytes} B, cluster {measurement.cluster_bytes} B,"
+            f" {measurement.filesystem or '?'}"
+        )
+        if measurement.left_bytes is not None:
+            parts.append(
+                f"{measurement.file_count} files, {measurement.file_alloc_bytes} B"
+                f" allocated, left {measurement.left_bytes} B"
+            )
+    if result.error:
+        parts.append(("fatal: " if result.fatal else "failed: ") + result.error)
+    return "; ".join(parts) or "nothing measured"
+
+
 def free_space(workdir: str | Path) -> int:
     """Free space in the working folder. Unavailable is zero: "won't fit"."""
     try:
@@ -762,6 +793,8 @@ class Collector:
     #: Interrupt the current step. Returning True means stop. Asked while the
     #: file set is being written: four gigabytes take minutes to write.
     should_stop: Callable[[], bool] | None = None
+    #: Where the steps and their outcome are told, a line each.
+    log: Callable[[str], None] = staticmethod(journal.note)
     #: What the self-check gave. Accumulates up to a pair, then the verdict is
     #: made.
     _checks: list[Measurement] = field(default_factory=list, init=False)
@@ -777,6 +810,7 @@ class Collector:
         for path in orphans(self.workdir):
             if remove_container(path):
                 removed.append(path)
+                self.log(f"removed orphaned container {path}")
         return removed
 
     def required(self, step: Step) -> int:
@@ -799,6 +833,12 @@ class Collector:
             )
 
     def run_step(self, step: Step) -> StepResult:
+        self.log(f"step {describe_step(step)} in {self.workdir}")
+        result = self._run_step(step)
+        self.log(f"step {describe_step(step)}: {describe_result(result)}")
+        return result
+
+    def _run_step(self, step: Step) -> StepResult:
         need = self.required(step)
         free = self.free_bytes()
         if free < need:

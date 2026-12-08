@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import journal
 from ..formatting import (
     DASH,
     DEFAULT_UNIT,
@@ -444,6 +445,7 @@ class RecordsTab(QWidget):
             self.store = Store.load(path)
         except StoreError as exc:
             self.report_error(tr("records.open_failed"), str(exc))
+            journal.note(f"{Path(path).name}: could not be read, starting empty: {exc}")
             self.store = Store(path=Path(path))
             self.refresh()
             return False

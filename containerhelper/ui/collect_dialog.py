@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import journal
 from ..collect import (
     INITIAL_RATE_BYTES,
     PHASE_WRITE,
@@ -928,6 +929,13 @@ class CollectDialog(QDialog):
         self._set_phase("collect.dialog.phase.prepare")
         self._clock.start()
         self._say(tr("collect.dialog.log.started", install=self._install.title))
+        running = journal.current()
+        if running is not None:
+            running.context["VeraCrypt"] = self._version()
+        journal.note(
+            f"collection started: {len(steps)} steps, VeraCrypt {self._install.title},"
+            f" working folder {self._workdir}"
+        )
 
         collector = Collector(
             veracrypt=self.make_veracrypt(self._install),
@@ -1181,6 +1189,11 @@ class CollectDialog(QDialog):
 
     def _on_done(self, reason: str) -> None:
         self._clock.stop()
+        journal.note(
+            f"collection {'stopped: ' + reason if reason else 'finished'}:"
+            f" {self._measured} measured, {self._failed} failed,"
+            f" {self._skipped} skipped"
+        )
         self._finish_thread()
         self._set_running(False)
         self._phase = self._detail = ""
