@@ -179,6 +179,11 @@
   "app.chart.cluster.empty": "Calculé à partir des tailles réelles des fichiers — choisissez des sources.",
   "app.remove_slack.title": "Supprimer la mesure",
   "app.remove_slack.text": "Supprimer « {name} » ? Les chiffres disparaîtront du fichier ; c'est irréversible.",
+  "app.jobs.carried.title": "Collecte sans la fenêtre",
+  "app.jobs.carried": {
+    "one": "{n} mesure d'une collecte qui a tourné sans la fenêtre a été ajoutée à l'étalonnage.",
+    "other": "{n} mesures d'une collecte qui a tourné sans la fenêtre ont été ajoutées à l'étalonnage."
+  },
   "app.reset_points.title": "Revenir à l'usine",
   "app.reset_points.text": "Désactiver vos mesures propres de volumes vides ({n}) et calculer avec celles d'usine ?\nLes chiffres restent dans le fichier — chacune peut être réactivée. Les mesures de surcoût de copie ne sont pas touchées.",
   "app.expand_tables": "Tables pleine hauteur",
@@ -577,6 +582,7 @@
   "collect.dialog.log.removed": "Conteneurs supprimés d'une collecte précédente interrompue : {count}.",
   "collect.dialog.log.stopped": "Arrêté sur demande.",
   "collect.dialog.log.started": "Collecte démarrée. VeraCrypt : {install}.",
+  "collect.dialog.log.attached": "Suivi d'une collecte lancée plus tôt. Ce qu'elle a fait jusqu'ici a été relu dans les fichiers de sa tâche.",
   "collect.dialog.log.stopping": "Arrêt dès que l'étape en cours pourra être abandonnée…",
   "collect.dialog.log.vanished": "le processus de collecte s'est terminé avant la fin ; ce qui était mesuré est enregistré",
   "collect.dialog.log.skipped": "sautée : {error}",

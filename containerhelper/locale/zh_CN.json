@@ -177,6 +177,10 @@
   "app.chart.cluster.empty": "根据真实的文件大小计算——请选择来源。",
   "app.remove_slack.title": "删除测量",
   "app.remove_slack.text": "删除“{name}”？这些数字将从文件中消失；此操作无法撤销。",
+  "app.jobs.carried.title": "无窗口时的采集",
+  "app.jobs.carried": {
+    "other": "已将在无窗口时运行的采集中的 {n} 个测量加入校准。"
+  },
   "app.reset_points.title": "恢复为出厂",
   "app.reset_points.text": "停用你自己的空卷测量（{n} 个）并按出厂测量计算？\n这些数字保留在文件中——每个都可以重新启用。复制开销测量不受影响。",
   "app.expand_tables": "表格全高",
@@ -568,6 +572,7 @@
   "collect.dialog.log.removed": "已删除上次中断的采集遗留的容器：{count}。",
   "collect.dialog.log.stopped": "已按请求停止。",
   "collect.dialog.log.started": "采集已开始。VeraCrypt：{install}。",
+  "collect.dialog.log.attached": "正在跟踪先前启动的采集。其此前的进度已从任务文件中读回。",
   "collect.dialog.log.stopping": "当前步骤一旦可以放弃就停止…",
   "collect.dialog.log.vanished": "采集进程未完成就结束了；已测量的内容已保存",
   "collect.dialog.log.skipped": "已跳过：{error}",

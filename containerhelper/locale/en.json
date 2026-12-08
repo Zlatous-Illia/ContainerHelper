@@ -179,6 +179,11 @@
   "app.chart.cluster.empty": "Calculated from the real file sizes — pick sources.",
   "app.remove_slack.title": "Remove measurement",
   "app.remove_slack.text": "Remove \"{name}\"? The numbers will disappear from the file; this cannot be undone.",
+  "app.jobs.carried.title": "Collection without the window",
+  "app.jobs.carried": {
+    "one": "{n} measurement from a collection that ran without the window has been added to the calibration.",
+    "other": "{n} measurements from a collection that ran without the window have been added to the calibration."
+  },
   "app.reset_points.title": "Revert to factory",
   "app.reset_points.text": "Disable your own empty-volume measurements ({n}) and calculate with the factory ones?\nThe numbers stay in the file — each one can be enabled again. Copy-slack measurements are not affected.",
   "app.expand_tables": "Full-height tables",
@@ -577,6 +582,7 @@
   "collect.dialog.log.removed": "Containers removed from a previous interrupted collection: {count}.",
   "collect.dialog.log.stopped": "Stopped on request.",
   "collect.dialog.log.started": "Collection started. VeraCrypt: {install}.",
+  "collect.dialog.log.attached": "Following a collection started earlier. What it did before is read back from its job's files.",
   "collect.dialog.log.stopping": "Stopping as soon as the current step can be abandoned…",
   "collect.dialog.log.vanished": "the collection process ended without finishing; what it had measured is saved",
   "collect.dialog.log.skipped": "skipped: {error}",

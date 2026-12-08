@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QKeySequence
@@ -333,6 +333,14 @@ class RecordsTab(QWidget):
         self.store.put_calibration(record)
         self._save()
 
+    def store_calibration_points(self, records: Sequence[Record]) -> bool:
+        """Several measurements at once, saved once: the ones a window start
+        carries from a collection that ran without it. False — the save was
+        refused; they stay in memory, and the job keeps its events."""
+        for record in records:
+            self.store.put_calibration(record)
+        return self._save()
+
     def remove_calibration(self, record: Record) -> None:
         """Remove a measurement from the measurements file, by identity.
 
@@ -483,19 +491,22 @@ class RecordsTab(QWidget):
         """Save and emit the signal. Needed by edits of calibration points."""
         self._save()
 
-    def _save(self) -> None:
+    def _save(self) -> bool:
         # A refused save keeps the edit in memory, and memory is what the
         # table and the calculation show: hidden, the edit would look lost
         # while it is still there. A folder made writable again saves it
         # with the next edit; an unreadable store never does — opening the
         # file again replaces the memory, and the refusal says so.
+        saved = True
         try:
             self.store.save()
         except StoreError as exc:
+            saved = False
             journal.note(f"{self.store.path.name}: not saved: {exc}")
             self.report_error(tr("records.save_failed"), str(exc))
         self.refresh()
         self.recordsChanged.emit()
+        return saved
 
     # --- operations on records ---------------------------------------------
 

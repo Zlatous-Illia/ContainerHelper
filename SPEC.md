@@ -1274,6 +1274,7 @@ numbers where numbers are, no `NaN` — and refuses a plan it cannot vouch for r
 | `progress.json` | worker | The step and its phase, replaced whole at most ten times a second. |
 | `cancel` | window | Looked for between steps and, at most ten times a second, inside the writing of a file set — where the stop flag was looked at. The only way from the window into the worker, and there is nothing in it to forge. |
 | `plan.json` | window | The plan, so that a window started after this one died knows the steps behind the events. |
+| `carried` | window | How many events from the first are in the store already. |
 
 A file outlives either side: a window that closes or dies mid-collection
 finds the job at its next start.
@@ -1330,6 +1331,52 @@ offers the background — a full format may take minutes. Until the
 tray (item 8 of the plan) this is the only way to keep a long collection
 running without the window; with the tray, "in the background" becomes
 hiding to it.
+
+**A window's start takes up the jobs** (`jobs.survey`), once it is painted:
+
+- A live job — its lock held — opens the collection dialog following it
+  (`CollectDialog.attach`). The same happens when Collect automatically… is
+  pressed while a job runs: a collection left in the background a minute
+  ago is followed, not refused. Its plan comes from `plan.json`; the events
+  are read from the first, so the log, the bar and the counts come back.
+  The clock counts from the worker's taking its lock (the plan is written
+  before the UAC prompt), so the pace and the time left are the run's own;
+  steps read back count as worked, not skipped. How long the steps already
+  over took is not known, and the log does not say. A live job without a
+  readable plan cannot be followed: the start is refused as before. Only
+  the first live job is followed; two at once is what the start refuses.
+- **A measurement goes into the store once.** The window writes into the
+  job's `carried` file how many events from the first it has put. Whoever
+  takes the job next — a dialog following it again, a later start — puts
+  only the rest. Put again, a measurement would replace the record as it is
+  now: a point the person disabled in between would come back enabled, a
+  removed copy-slack measurement would come back at all. A missing or
+  damaged count carries everything, which is safe, merely blind to those
+  changes.
+- A dead job with `events.jsonl` has its measurements not carried yet put
+  into the store — the steps from `plan.json`, the VeraCrypt version from
+  the plan — in one save; then the events become `events.done`. One message
+  says how many were added: "the measurements are added the next time the
+  program starts" is what closing to the background promised. An
+  unreadable store takes nothing; a refused save leaves the events for the
+  next start and stops there, so the refusal is said once. Events whose plan
+  cannot be read stay too: nothing else says which step a result belongs to.
+- A carried job's folder (`events.done`) goes once no container named
+  `containerhelper-calibration-*.hc` is left in its plan's working folder.
+  They are removed only while no worker lives: a live one may share the
+  folder. One that cannot be removed — its volume still mounted — keeps the
+  job's folder, the only record of where it lies, for the next start; so
+  does a working folder not to be seen now (a drive not attached).
+- A folder with neither a worker nor an event is removed once its plan is
+  older than `STALE_AFTER` (an hour): not at once, because the plan is
+  written before the UAC prompt, and another copy of the program may have
+  the prompt open still. A folder whose name is not a job id is not ours and
+  is left alone.
+
+Two copies of the program on one data folder can still trip over each
+other: one may carry a job another is about to archive. That is left to the
+single instance (item 8 of the plan), which removes the second copy
+altogether.
 
 ### Automatic collection of copy slack
 

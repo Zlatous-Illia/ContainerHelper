@@ -27,6 +27,13 @@ the job again at its next start.
   a file set. It is the only way from the window into the worker, and there
   is nothing in it to forge.
 - `plan.json` — the plan as the window made it.
+- `carried` — how many events from the first the window has put into the
+  store: one that follows the job again, or a later start, puts only the
+  rest.
+
+A window's start goes through the jobs (`survey`): it follows a live one,
+carries the measurements of a dead one into the store, and removes what is
+carried or never started.
 
 What goes into the files are keys and numbers, never finished text: the
 window switches language on the fly and shows the words in the language of
@@ -51,7 +58,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Sequence
@@ -62,7 +69,7 @@ from .fileset import fileset_by_key
 from .i18n import LANGUAGES, Message, message, set_language
 from .model import DEFAULT_CLUSTER_BYTES, MetadataModel
 from .paths import program_dir
-from .veracrypt import VeraCrypt, install_at
+from .veracrypt import VeraCrypt, install_at, orphans, remove_container
 
 #: The folder of jobs inside the data folder, one subfolder per job.
 JOBS_DIR_NAME = "jobs"
@@ -74,6 +81,7 @@ DONE_NAME = "events.done"
 PROGRESS_NAME = "progress.json"
 CANCEL_NAME = "cancel"
 PLAN_NAME = "plan.json"
+CARRIED_NAME = "carried"
 
 #: The command-line switches of the worker. `--worker` is what `__main__`
 #: looks for before Qt is imported: the worker has no window.
@@ -137,6 +145,12 @@ START_GRACE = 60.0
 #: Windows refuses to rename an open file.
 RENAME_ATTEMPTS = 10
 RENAME_PAUSE = 0.1
+
+#: How old a job without a worker and without an event must be, in seconds,
+#: before a window start removes it as a launch that never happened. Not at
+#: once: the plan is written before the UAC prompt, and another copy of the
+#: program may still have that prompt open — the folder is its job.
+STALE_AFTER = 60 * 60.0
 
 
 class PlanError(ValueError):
@@ -592,8 +606,156 @@ class JobFiles:
         return False
 
     def discard(self) -> None:
-        """Remove the job's folder: its worker never started."""
+        """Remove the job's folder: its worker never started, or what it
+        measured is in the store and its containers are gone."""
         shutil.rmtree(self.directory, ignore_errors=True)
+
+    @property
+    def plan(self) -> Path:
+        return self.directory / PLAN_NAME
+
+    @property
+    def carried(self) -> Path:
+        return self.directory / CARRIED_NAME
+
+    def read_plan(self) -> Plan | None:
+        """The plan the window left in the folder. None — missing or not a
+        plan: then the events cannot be matched to their steps."""
+        try:
+            return Plan.decode(self.plan.read_bytes())
+        except (OSError, PlanError):
+            return None
+
+    def carried_count(self) -> int:
+        """How many events from the first a window has taken into the store
+        already. Zero for a missing or damaged count: carrying again is safe,
+        merely blind to what the person changed since."""
+        try:
+            value = int(self.carried.read_text(encoding="ascii").strip())
+        except (OSError, ValueError, UnicodeDecodeError):
+            return 0
+        return max(value, 0)
+
+    def mark_carried(self, count: int) -> None:
+        """Record that the events up to `count` are in the store. A
+        measurement put again would undo what the person did to it since —
+        enable a disabled point, bring back a removed one."""
+        try:
+            self.carried.write_text(str(count), encoding="ascii")
+        except OSError as exc:
+            journal.note_error(f"job {self.directory.name}: carried count not written", exc)
+
+    def started(self) -> float | None:
+        """When the job began, as a wall-clock time: the worker's taking its
+        lock, else the plan's writing — that one comes before the UAC
+        prompt. None — the folder cannot be read."""
+        for path in (self.lock, self.plan, self.directory):
+            try:
+                return path.stat().st_mtime
+            except OSError:
+                continue
+        return None
+
+
+# --- a window's start ------------------------------------------------------
+
+
+@dataclass
+class Survey:
+    """What a window start found in `data\\jobs`."""
+
+    #: Jobs whose worker runs now.
+    live: list[Path] = field(default_factory=list)
+    #: Jobs whose worker is gone with its events not carried, each with its
+    #: plan.
+    dead: list[tuple[JobFiles, Plan]] = field(default_factory=list)
+    #: Jobs carried already (`events.done`), each with its plan or None:
+    #: removed once no container of theirs is left.
+    done: list[tuple[JobFiles, Plan | None]] = field(default_factory=list)
+    #: Launches that never happened, removed.
+    removed: int = 0
+
+
+def survey(data_dir: Path, now: float | None = None) -> Survey:
+    """Sort the jobs a window finds at its start.
+
+    A folder whose name is not a job id is not ours and is left alone. One
+    with neither a worker nor an event is removed once it is older than
+    STALE_AFTER. A dead job whose plan cannot be read keeps its events:
+    nothing else says what was measured.
+    """
+    now = time.time() if now is None else now
+    found = Survey()
+    root = jobs_dir(data_dir)
+    try:
+        folders = sorted(item for item in root.iterdir() if item.is_dir())
+    except OSError:
+        return found
+    for folder in folders:
+        if not JOB_ID.fullmatch(folder.name):
+            continue
+        files = JobFiles(folder)
+        if files.is_alive():
+            found.live.append(folder)
+        elif files.events.exists():
+            plan = files.read_plan()
+            if plan is None:
+                journal.note(f"job {folder.name}: events kept, the plan cannot be read")
+            else:
+                found.dead.append((files, plan))
+        elif files.done.exists():
+            found.done.append((files, files.read_plan()))
+        else:
+            started = files.started()
+            if started is not None and now - started > STALE_AFTER:
+                journal.note(f"job {folder.name}: never started, removed")
+                files.discard()
+                found.removed += 1
+    return found
+
+
+def measurements_of(files: JobFiles, plan: Plan) -> list[Measurement]:
+    """The measurements of a job's events not carried yet, in their order.
+    A damaged result is skipped and noted, as the dialog does."""
+    found = []
+    steps = plan.steps
+    for event in files.read_events()[files.carried_count():]:
+        index = event.get("index")
+        if event["event"] != "result" or type(index) is not int:
+            continue
+        if not 0 <= index < len(steps):
+            continue
+        try:
+            result = result_from_event(event, steps[index])
+        except ValueError as exc:
+            journal.note(f"job {plan.job_id}: result {index} damaged: {exc}")
+            continue
+        if result.measurement is not None:
+            found.append(result.measurement)
+    return found
+
+
+def remove_orphans(workdir: Path) -> bool:
+    """Remove the containers a dead worker left in its working folder. True
+    — none is left.
+
+    Only with no worker alive: a live one may share the folder, and its
+    container would be taken for an orphan. One that cannot be removed — its
+    volume still mounted — keeps its job's folder, the only record of where
+    it lies, for the next start. So does a folder not to be seen now — a
+    removable or network drive not attached.
+    """
+    if not Path(workdir).is_dir():
+        journal.note(f"working folder {workdir} not found, its containers not swept")
+        return False
+    clean = True
+    for path in orphans(workdir):
+        if remove_container(path):
+            journal.note(f"removed orphaned container {path}")
+        else:
+            clean = False
+            journal.note(f"orphaned container not removed: {path}")
+    return clean
 
 
 # --- events ----------------------------------------------------------------

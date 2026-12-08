@@ -179,6 +179,11 @@
   "app.chart.cluster.empty": "Se calcula a partir de los tamaños reales de los archivos — elija orígenes.",
   "app.remove_slack.title": "Eliminar medición",
   "app.remove_slack.text": "¿Eliminar «{name}»? Los números desaparecerán del archivo; no se puede deshacer.",
+  "app.jobs.carried.title": "Recopilación sin la ventana",
+  "app.jobs.carried": {
+    "one": "Se ha añadido a la calibración {n} medición de una recopilación que se ejecutó sin la ventana.",
+    "other": "Se han añadido a la calibración {n} mediciones de una recopilación que se ejecutó sin la ventana."
+  },
   "app.reset_points.title": "Volver a fábrica",
   "app.reset_points.text": "¿Desactivar sus propias mediciones de volúmenes vacíos ({n}) y calcular con las de fábrica?\nLos números se quedan en el archivo — cada una se puede volver a activar. Las mediciones de holgura de copia no se ven afectadas.",
   "app.expand_tables": "Tablas a toda altura",
@@ -577,6 +582,7 @@
   "collect.dialog.log.removed": "Contenedores eliminados de una recopilación anterior interrumpida: {count}.",
   "collect.dialog.log.stopped": "Detenido a petición.",
   "collect.dialog.log.started": "Recopilación iniciada. VeraCrypt: {install}.",
+  "collect.dialog.log.attached": "Siguiendo una recopilación iniciada antes. Lo que hizo hasta ahora se ha leído de los archivos de su tarea.",
   "collect.dialog.log.stopping": "Deteniendo en cuanto se pueda abandonar el paso actual…",
   "collect.dialog.log.vanished": "el proceso de recopilación terminó antes de acabar; lo medido está guardado",
   "collect.dialog.log.skipped": "omitido: {error}",

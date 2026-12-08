@@ -206,6 +206,14 @@ class CollectDialog(QDialog):
         #: Whether the current step is between its start and its result: the
         #: progress file keeps the last tick of a finished step.
         self._step_open = False
+        #: Whether the events read are the past of a followed job, not news.
+        self._replaying = False
+        #: How many events from the first are in the store already, and
+        #: whether the event being taken is one of them: its measurement is
+        #: shown, not put again — the person may have disabled or removed it
+        #: since.
+        self._carried = 0
+        self._quiet = False
         self._measured = 0
         self._failed = 0
         self._skipped = 0
@@ -880,11 +888,60 @@ class CollectDialog(QDialog):
             )
             return
 
+        self._begin(job, plan, time.monotonic())
+        self._say(tr("collect.dialog.log.started", install=self._install.title))
+        running = journal.current()
+        if running is not None:
+            running.context["VeraCrypt"] = self._version()
+        journal.note(
+            f"collection worker started: job {plan.job_id}, {len(steps)} steps,"
+            f" VeraCrypt {self._install.title}, working folder {self._workdir}"
+        )
+
+    def attach(self, directory: Path) -> bool:
+        """Follow a job that runs already: one left in the background, or
+        one a window start found. False — its plan cannot be read, and its
+        events cannot be matched to steps.
+
+        What it did so far is read from the start of its events: the log, the
+        bar and the counts come back. Only the measurements past the job's
+        `carried` count go out: the ones before are in the store already,
+        and put again they would undo what the person did to them since.
+        The clock counts from the worker's start (`JobFiles.started`), so the
+        pace is the run's own; how long the steps already over took is not
+        known and not shown.
+        """
+        if self.running():
+            return False
+        job = JobFiles(directory)
+        plan = job.read_plan()
+        if plan is None:
+            journal.note(f"collection job {Path(directory).name} not followed: no plan")
+            return False
+        made = job.started()
+        elapsed = max(time.time() - made, 0.0) if made is not None else 0.0
+        self._begin(job, plan, time.monotonic() - elapsed)
+        self._carried = job.carried_count()
+        # It held its lock when found: it has started.
+        self._heard = True
+        self._say(tr("collect.dialog.log.attached"))
+        journal.note(f"collection followed: job {plan.job_id}")
+        self._replaying = True
+        try:
+            if not self._poll():
+                self._show_progress()
+        finally:
+            self._replaying = False
+        return True
+
+    def _begin(self, job: JobFiles, plan: Plan, started: float) -> None:
+        """Reset the run's state for the job and start reading it."""
         self._measured = 0
         self._failed = 0
         self._skipped = 0
         self.log.clear()
-        self._phases = [phase_weights(step, ntfs) for step in steps]
+        ntfs = plan.ntfs
+        self._phases = [phase_weights(step, ntfs) for step in plan.steps]
         self._weights = [sum(phases.values()) for phases in self._phases]
         self._before = [0]
         for value in self._weights:
@@ -897,20 +954,14 @@ class CollectDialog(QDialog):
         self._done = 0
         self._rate = float(INITIAL_RATE_BYTES)
         self._skipped_weight = 0
-        self._started = time.monotonic()
+        self._started = started
+        self._phase = ""
         self._set_phase("collect.dialog.phase.prepare")
-        self._say(tr("collect.dialog.log.started", install=self._install.title))
-        running = journal.current()
-        if running is not None:
-            running.context["VeraCrypt"] = self._version()
-        journal.note(
-            f"collection worker started: job {plan.job_id}, {len(steps)} steps,"
-            f" VeraCrypt {self._install.title}, working folder {self._workdir}"
-        )
 
         self._job = job
         self._plan = plan
         self._seen = 0
+        self._carried = 0
         self._heard = False
         self._step_open = False
         self._launched = time.monotonic()
@@ -988,6 +1039,7 @@ class CollectDialog(QDialog):
             return False
         alive = job.is_alive()
         for event in job.read_events()[self._seen:]:
+            self._quiet = self._seen < self._carried
             self._seen += 1
             self._heard = True
             if self._take(event):
@@ -1030,7 +1082,8 @@ class CollectDialog(QDialog):
         self._index = index
         self._write_share = 0.0
         self._entered = -1
-        self._step_started = time.monotonic()
+        # Zero — unknown: a step read back on attaching started before.
+        self._step_started = 0.0 if self._replaying else time.monotonic()
         self._set_phase("collect.dialog.phase.step")
         self._advance()
         self._say(f"[{index + 1}/{len(self._weights)}] {title}")
@@ -1181,23 +1234,33 @@ class CollectDialog(QDialog):
                 self._skipped_weight += self._weights[index]
             self._say("    " + tr("collect.dialog.log.skipped", error=result.error))
             return
-        self._pass_over(len(PHASES))
+        # A step read back reported no phase, and passing over them all
+        # would count its whole weight as skipped: the pace from the worker's
+        # start would come out a fraction of the real one.
+        if not self._replaying:
+            self._pass_over(len(PHASES))
         self._entered = len(PHASES)
         self._measure_rate(self._before[min(index + 1, len(self._weights))])
         # How long the step took — what the bar's weights and the remaining
         # time are to be checked against on a real run.
-        self._say(
-            "    "
-            + tr(
-                "collect.dialog.log.took",
-                time=_clock(time.monotonic() - self._step_started),
+        if self._step_started:
+            self._say(
+                "    "
+                + tr(
+                    "collect.dialog.log.took",
+                    time=_clock(time.monotonic() - self._step_started),
+                )
             )
-        )
         if result.measurement is not None:
             # The measurement goes out even when the self-check fails: it is
             # real, and the second of the pair is precisely the ordinary
-            # container.
-            self.pointMeasured.emit(result.measurement.as_record(self._version()))
+            # container. The version is the plan's: a followed job may have
+            # been started with another VeraCrypt than the one shown here.
+            if not self._quiet:
+                self.pointMeasured.emit(
+                    result.measurement.as_record(self._plan.veracrypt_version)
+                )
+                self._job.mark_carried(self._seen)
             self._measured += 1
             self._say(self._measurement_line(result))
         if result.error:

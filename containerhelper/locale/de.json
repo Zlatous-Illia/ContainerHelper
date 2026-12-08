@@ -179,6 +179,11 @@
   "app.chart.cluster.empty": "Wird aus den echten Dateigrößen berechnet — wählen Sie Quellen.",
   "app.remove_slack.title": "Messung entfernen",
   "app.remove_slack.text": "„{name}“ entfernen? Die Zahlen verschwinden aus der Datei; das lässt sich nicht rückgängig machen.",
+  "app.jobs.carried.title": "Erfassung ohne Fenster",
+  "app.jobs.carried": {
+    "one": "{n} Messung aus einer Erfassung, die ohne das Fenster lief, wurde zur Kalibrierung hinzugefügt.",
+    "other": "{n} Messungen aus einer Erfassung, die ohne das Fenster lief, wurden zur Kalibrierung hinzugefügt."
+  },
   "app.reset_points.title": "Zurück zum Werk",
   "app.reset_points.text": "Ihre eigenen Messungen leerer Volumes ({n}) deaktivieren und mit den Werksmessungen rechnen?\nDie Zahlen bleiben in der Datei — jede lässt sich wieder aktivieren. Messungen des Kopierzuschlags sind nicht betroffen.",
   "app.expand_tables": "Tabellen in voller Höhe",
@@ -577,6 +582,7 @@
   "collect.dialog.log.removed": "Container aus einer früheren, unterbrochenen Erfassung entfernt: {count}.",
   "collect.dialog.log.stopped": "Auf Anforderung gestoppt.",
   "collect.dialog.log.started": "Erfassung gestartet. VeraCrypt: {install}.",
+  "collect.dialog.log.attached": "Eine früher gestartete Erfassung wird verfolgt. Ihr bisheriger Verlauf wurde aus den Dateien des Auftrags gelesen.",
   "collect.dialog.log.stopping": "Wird gestoppt, sobald der aktuelle Schritt abgebrochen werden kann…",
   "collect.dialog.log.vanished": "der Erfassungsprozess endete vorzeitig; das bereits Gemessene ist gespeichert",
   "collect.dialog.log.skipped": "übersprungen: {error}",

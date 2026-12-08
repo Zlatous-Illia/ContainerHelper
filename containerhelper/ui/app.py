@@ -24,10 +24,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __version__, charts, journal, updates
+from .. import __version__, charts, jobs, journal, updates
 from ..fileset import FILE_SETS
 from ..formatting import DEFAULT_UNIT, UNITS, unit_by_key
-from ..i18n import LANGUAGES, REFERENCE, catalog, current, meta, tr
+from ..i18n import LANGUAGES, REFERENCE, catalog, current, meta, tr, tr_n
 from ..model import CopySlackModel, MetadataModel, SafetyModel
 from ..paths import (
     DataDirError,
@@ -243,6 +243,8 @@ class MainWindow(QMainWindow):
         self.show_about_qt = lambda: QMessageBox.aboutQt(self)
         #: What a check from the menu found when there is nothing to offer.
         self.inform = lambda title, text: QMessageBox.information(self, title, text)
+        #: The collection dialog's showing: modal, so replaced in tests.
+        self.show_collect_dialog = lambda dialog: dialog.exec()
 
         self.update_check = UpdateCheck(__version__, self)
         self.update_check.finished.connect(self._on_update_checked)
@@ -565,10 +567,67 @@ class MainWindow(QMainWindow):
             )
             return
         dialog = self.build_collect_dialog()
-        dialog.exec()
-        # A hidden child would still hear every language switch and read the
-        # disk for its scope.
-        dialog.deleteLater()
+        # A collection running without a window is followed, not refused: it
+        # may have been left in the background a minute ago.
+        live = jobs.live_jobs(self.data_dir)
+        for extra in live[1:]:
+            # Two at once is what the start refuses; if they run anyway, the
+            # others are carried at a start that finds them dead.
+            journal.note(f"collection job {extra.name} also runs, not followed")
+        try:
+            if live and not dialog.attach(live[0]):
+                self.records_tab.report_error(
+                    tr("collect.dialog.busy.title"), tr("collect.dialog.busy")
+                )
+                return
+            self.show_collect_dialog(dialog)
+        finally:
+            # A hidden child would still hear every language switch and read
+            # the disk for its scope.
+            dialog.deleteLater()
+
+    def resume_jobs(self) -> None:
+        """What collections did while no window was open, at the start.
+
+        A dead job's measurements not carried yet go into the store, and its
+        events are marked as carried. A carried job's folder goes once the
+        containers its worker left behind are gone — removed only while no
+        worker lives; the plan in the folder is the only record of where they
+        lie. A live job opens the collection dialog, following it. An
+        unreadable store takes nothing: the measurements would be refused at
+        the save, and the events wait for a start that can keep them.
+        """
+        found = jobs.survey(self.data_dir)
+        store = self.records_tab.store
+        carried = 0
+        finished = list(found.done)
+        if found.dead and store.unreadable:
+            journal.note(f"{len(found.dead)} collection jobs not carried: the store is unreadable")
+        else:
+            for files, plan in found.dead:
+                records = [
+                    measurement.as_record(plan.veracrypt_version)
+                    for measurement in jobs.measurements_of(files, plan)
+                ]
+                if records and not self.records_tab.store_calibration_points(records):
+                    # The folder is read-only or the disk full: the next job
+                    # would be refused the same way, and said so again.
+                    break
+                carried += len(records)
+                journal.note(f"job {plan.job_id}: {len(records)} measurements carried")
+                if files.archive():
+                    finished.append((files, plan))
+                else:
+                    files.mark_carried(len(files.read_events()))
+                    journal.note(f"job {plan.job_id}: events not marked as carried")
+        if not found.live:
+            for files, plan in finished:
+                if plan is None or jobs.remove_orphans(plan.workdir):
+                    files.discard()
+        if carried:
+            self.inform(tr("app.jobs.carried.title"), tr_n("app.jobs.carried", carried))
+        if found.live:
+            self._collect_points()
 
     def _remove_slack(self, record) -> None:
         """Remove a copy-slack measurement for good: disabling it is pointless.
@@ -1003,6 +1062,9 @@ def main() -> int:
     window = MainWindow()
     crash = start_journal(window)
     window.show()
+    # After the window is painted: following a live collection opens a modal
+    # dialog.
+    QTimer.singleShot(0, window.resume_jobs)
     window.check_updates_if_due()
     code = app.exec()
     journal.note("exit")

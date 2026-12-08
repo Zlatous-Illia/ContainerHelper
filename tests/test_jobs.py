@@ -620,5 +620,136 @@ class EntryTests(unittest.TestCase):
         called.assert_called_once_with(["--worker", "collect"])
 
 
+class SurveyTests(unittest.TestCase):
+    """A window's start: follow the live, carry the dead, remove the done."""
+
+    # The runner's fixture, not its tests.
+    setUp = RunnerTests.setUp
+    tearDown = RunnerTests.tearDown
+    veracrypt = RunnerTests.veracrypt
+
+    def job(self, steps, job_id="20261208-120000-abcd1234", run=True):
+        """A job as a worker that is gone now leaves it."""
+        plan = sample_plan(self.root, steps=steps, job_id=job_id)
+        worker_arguments(plan)
+        files = JobFiles(plan.directory)
+        if run:
+            Runner(
+                plan, files, make_veracrypt=self.veracrypt, free_bytes=lambda: 1 << 50
+            ).run()
+        return plan, files
+
+    def survey(self, **kwargs):
+        return jobs.survey(self.root / "data", **kwargs)
+
+    def test_a_dead_job_gives_back_its_measurements(self):
+        plan, files = self.job([Step(mib) for mib in TINY])
+        found = self.survey()
+        self.assertEqual(found.live, [])
+        self.assertEqual([item.directory for item, _plan in found.dead], [files.directory])
+        self.assertEqual(found.dead[0][1], plan)
+        measured = jobs.measurements_of(*found.dead[0])
+        self.assertEqual([item.container_mib for item in measured], list(TINY))
+
+    def test_a_live_job_is_left_alone(self):
+        _plan, files = self.job([Step(1)])
+        handle = files.hold()
+        try:
+            found = self.survey()
+        finally:
+            jobs.system.release_file(handle)
+        self.assertEqual(found.live, [files.directory])
+        self.assertEqual(found.dead, [])
+        self.assertTrue(files.events.exists())
+
+    def test_a_carried_job_is_handed_back_with_its_plan(self):
+        """Its folder is the only record of where its containers lie: the
+        window removes it once they are gone."""
+        plan, files = self.job([Step(1)])
+        self.assertTrue(files.archive())
+        found = self.survey()
+        self.assertEqual(found.done, [(files, plan)])
+        self.assertEqual(found.dead, [])
+        self.assertTrue(files.directory.exists())
+
+    def test_measurements_carried_already_are_not_given_again(self):
+        plan, files = self.job([Step(mib) for mib in TINY])
+        events = files.read_events()
+        # Up to the first result: the start, the step, the result.
+        files.mark_carried(3)
+        self.assertEqual(events[2]["event"], "result")
+        measured = jobs.measurements_of(files, plan)
+        self.assertEqual([item.container_mib for item in measured], [2, 4])
+
+    def test_a_damaged_carried_count_carries_everything(self):
+        plan, files = self.job([Step(1)])
+        files.carried.write_text("many", encoding="ascii")
+        self.assertEqual(files.carried_count(), 0)
+        self.assertEqual(len(jobs.measurements_of(files, plan)), 1)
+
+    def test_the_start_is_the_workers_not_the_prompts(self):
+        _plan, files = self.job([Step(1)], run=False)
+        os.utime(files.plan, (1000, 1000))
+        self.assertEqual(files.started(), 1000)
+        files.lock.write_bytes(b"")
+        os.utime(files.lock, (2000, 2000))
+        self.assertEqual(files.started(), 2000)
+
+    def test_a_launch_that_never_happened_waits_out_its_prompt(self):
+        """Another copy of the program may still have the UAC prompt open."""
+        _plan, files = self.job([Step(1)], run=False)
+        started = files.started()
+        found = self.survey(now=started + jobs.STALE_AFTER - 1)
+        self.assertEqual(found.removed, 0)
+        self.assertTrue(files.directory.exists())
+        found = self.survey(now=started + jobs.STALE_AFTER + 1)
+        self.assertEqual(found.removed, 1)
+        self.assertFalse(files.directory.exists())
+
+    def test_events_without_a_plan_are_kept(self):
+        """Nothing else says which step a result belongs to."""
+        _plan, files = self.job([Step(1)])
+        files.plan.write_text("damaged", encoding="utf-8")
+        found = self.survey(now=files.started() + jobs.STALE_AFTER + 1)
+        self.assertEqual(found.dead, [])
+        self.assertTrue(files.events.exists())
+
+    def test_a_folder_that_is_not_a_job_is_not_touched(self):
+        stranger = jobs.jobs_dir(self.root / "data") / "mine"
+        stranger.mkdir(parents=True)
+        self.survey(now=float("inf"))
+        self.assertTrue(stranger.exists())
+
+    def test_no_jobs_folder_is_nothing_found(self):
+        found = self.survey()
+        self.assertEqual(
+            (found.live, found.dead, found.done, found.removed), ([], [], [], 0)
+        )
+
+    def test_a_damaged_or_stray_result_is_skipped(self):
+        plan, files = self.job([Step(1), Step(2)])
+        files.append({"event": "result", "index": 7, "measurement": None})
+        files.append({"event": "result", "index": 0, "measurement": {"cluster_bytes": 1.5}})
+        measured = jobs.measurements_of(files, plan)
+        self.assertEqual([item.container_mib for item in measured], [1, 2])
+
+    def test_orphans_are_removed_from_the_working_folders(self):
+        work = self.root / "work"
+        orphan = work / container_name(1024)
+        orphan.write_bytes(b"")
+        self.assertTrue(jobs.remove_orphans(work))
+        self.assertFalse(orphan.exists())
+
+    def test_a_working_folder_out_of_sight_is_not_clean(self):
+        """A drive not attached now may still hold the containers."""
+        self.assertFalse(jobs.remove_orphans(self.root / "gone"))
+
+    def test_an_orphan_that_stays_is_said(self):
+        work = self.root / "work"
+        (work / container_name(1024)).write_bytes(b"")
+        with mock.patch.object(jobs, "remove_container", return_value=False):
+            self.assertFalse(jobs.remove_orphans(work))
+
+
 if __name__ == "__main__":
     unittest.main()

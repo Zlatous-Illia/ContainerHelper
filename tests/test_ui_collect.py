@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -30,8 +31,10 @@ from containerhelper.collect import (  # noqa: E402
 )
 from containerhelper.jobs import DONE_NAME, EVENTS_NAME, JobFiles, Runner  # noqa: E402
 from containerhelper.model import MIB  # noqa: E402
+from containerhelper.collect import Step  # noqa: E402
+from containerhelper.paths import records_path  # noqa: E402
 from containerhelper.records import Record, Store  # noqa: E402
-from containerhelper.veracrypt import SIGNER, VeraCrypt  # noqa: E402
+from containerhelper.veracrypt import SIGNER, VeraCrypt, container_name  # noqa: E402
 from containerhelper.ui.app import MainWindow  # noqa: E402
 from containerhelper.ui.collect_dialog import (  # noqa: E402
     CLOSE_BACKGROUND,
@@ -40,6 +43,7 @@ from containerhelper.ui.collect_dialog import (  # noqa: E402
     CollectDialog,
 )
 
+from tests.test_jobs import sample_plan
 from tests.test_veracrypt import Fake, make_install
 
 #: Tiny sizes: the dialog does not care what they are, and the files created
@@ -653,6 +657,241 @@ class TabTests(unittest.TestCase):
             ),
         ]
         self.assertEqual(self.window.covered_sizes(), [1024])
+
+
+def run_job(plan, fake):
+    """What a worker leaves behind: the plan in the folder and every event,
+    written by the worker's own Runner on a substituted VeraCrypt."""
+    jobs.worker_arguments(plan)
+    files = JobFiles(plan.directory)
+
+    def veracrypt(install):
+        return VeraCrypt(
+            install=install, run=fake.run, pause=fake.pause, volumes=fake.volumes()
+        )
+
+    Runner(plan, files, make_veracrypt=veracrypt, free_bytes=lambda: 1 << 50).run()
+    return files
+
+
+class AttachTests(DialogFixture):
+    """The dialog follows a job that runs without it."""
+
+    def held_job(self, dialog, run=True):
+        """A job whose worker lives, as a test holding its lock stands for."""
+        plan = dialog._make_plan(dialog.steps(), dialog.current_models()[0])
+        files = run_job(plan, Fake()) if run else JobFiles(plan.directory)
+        if not run:
+            jobs.worker_arguments(plan)
+        handle = files.hold()
+        self.addCleanup(system.release_file, handle)
+        return files
+
+    def test_the_past_of_the_job_is_read_back(self):
+        dialog = self.dialog()
+        dialog.with_self_check.setChecked(False)
+        files = self.held_job(dialog)
+        measured = []
+        dialog.pointMeasured.connect(measured.append)
+
+        self.assertTrue(dialog.attach(files.directory))
+
+        # The job had ended already: its `done` is in the first reading.
+        self.assertFalse(dialog.running())
+        self.assertEqual([record.container_mib for record in measured], list(TINY))
+        version = files.read_plan().veracrypt_version
+        self.assertTrue(all(record.veracrypt == version for record in measured))
+        log = dialog.log.toPlainText()
+        self.assertIn("запущенным раньше", log)
+        # How long a step read back took is not known, and not made up.
+        self.assertNotIn("заняло", log)
+        self.assertTrue(files.done.exists())
+        # Steps read back were worked, not skipped: the pace counts them.
+        self.assertEqual(dialog._skipped_weight, 0)
+
+    def test_measurements_in_the_store_already_are_not_put_again(self):
+        """The person may have disabled one since: putting it again would
+        enable it behind their back."""
+        dialog = self.dialog()
+        dialog.with_self_check.setChecked(False)
+        files = self.held_job(dialog)
+        files.mark_carried(3)
+        measured = []
+        dialog.pointMeasured.connect(measured.append)
+        dialog.attach(files.directory)
+        self.assertEqual([record.container_mib for record in measured], [2, 4])
+
+    def test_a_running_job_is_followed_to_its_end(self):
+        dialog = self.dialog()
+        dialog.with_self_check.setChecked(False)
+        worker = InProcessWorker(Fake())
+        worker.gate = threading.Event()
+        self.addCleanup(worker.join)
+        self.addCleanup(worker.gate.set)
+        dialog.launch_worker = worker
+        dialog.ask_close = lambda: CLOSE_BACKGROUND
+        dialog._start()
+        dialog.reject()
+
+        second = self.dialog()
+        measured = []
+        second.pointMeasured.connect(measured.append)
+        self.assertTrue(second.attach(worker.plans[0].directory))
+        self.assertTrue(second.running())
+        self.assertFalse(second.start_button.isEnabled())
+        self.assertTrue(second.stop_button.isEnabled())
+        worker.gate.set()
+        drain(second)
+        self.assertEqual([record.container_mib for record in measured], list(TINY))
+        self.assertIn("заняло", second.log.toPlainText())
+        # Each measurement put is counted, for whoever follows the job next.
+        job = JobFiles(worker.plans[0].directory)
+        # Up to the last result: the `done` after it measures nothing.
+        events = job.done.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(job.carried_count(), len(events) - 1)
+
+    def test_a_job_without_a_plan_is_not_followed(self):
+        dialog = self.dialog()
+        directory = self.folder / "data" / "jobs" / "20261208-120000-abcd1234"
+        directory.mkdir(parents=True)
+        self.assertFalse(dialog.attach(directory))
+        self.assertFalse(dialog.running())
+
+
+class ResumeTests(unittest.TestCase):
+    """A window's start takes up what collections did without it."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.root = Path(self._dir.name).resolve()
+        make_install(self.root / "VeraCrypt", "VeraCrypt Format.exe", "VeraCrypt.exe")
+        (self.root / "work").mkdir()
+        self.window = MainWindow(data_dir=self.root / "data")
+        self.addCleanup(self.window.close)
+        self.told = []
+        self.window.inform = lambda title, text: self.told.append(text)
+        self.shown = []
+        self.window.show_collect_dialog = self.shown.append
+        self.errors = []
+        self.window.records_tab.report_error = lambda *args: self.errors.append(args)
+
+    def plan(self, job_id="20261208-120000-abcd1234"):
+        return sample_plan(
+            self.root, steps=tuple(Step(mib) for mib in TINY), job_id=job_id
+        )
+
+    def test_a_dead_job_is_carried_into_the_store(self):
+        files = run_job(self.plan(), Fake())
+        orphan = self.root / "work" / container_name(1024)
+        orphan.write_bytes(b"")
+
+        self.window.resume_jobs()
+
+        calibration = self.window.records_tab.store.calibration
+        self.assertEqual(sorted(item.container_mib for item in calibration), list(TINY))
+        self.assertTrue(Store.load(records_path(self.root / "data")).calibration)
+        self.assertFalse(files.directory.exists())
+        self.assertFalse(orphan.exists())
+        self.assertEqual(len(self.told), 1)
+        self.assertIn("3", self.told[0])
+        self.assertEqual(self.shown, [])
+
+    def test_an_unreadable_store_leaves_the_events_for_later(self):
+        files = run_job(self.plan(), Fake())
+        self.window.records_tab.store = Store(
+            path=self.root / "data" / "Records.json", unreadable="damaged"
+        )
+        self.window.resume_jobs()
+        self.assertTrue(files.events.exists())
+        self.assertEqual(self.told, [])
+
+    def test_a_live_job_opens_the_dialog_following_it(self):
+        plan = self.plan()
+        jobs.worker_arguments(plan)
+        files = JobFiles(plan.directory)
+        handle = files.hold()
+        self.addCleanup(system.release_file, handle)
+        # A dead job beside it is carried, but its working folder is shared
+        # with the live one: no container there is an orphan.
+        run_job(self.plan("20261208-110000-00000000"), Fake())
+        container = self.root / "work" / container_name(1024)
+        container.write_bytes(b"")
+
+        self.window.resume_jobs()
+
+        self.assertEqual(len(self.shown), 1)
+        self.assertTrue(self.shown[0].running())
+        self.assertEqual(self.shown[0]._job.directory, files.directory)
+        self.assertTrue(container.exists())
+        self.assertEqual(len(self.told), 1)
+
+    def test_a_live_job_without_a_plan_is_refused_as_before(self):
+        files = JobFiles(jobs.jobs_dir(self.root / "data") / "20261208-120000-abcd1234")
+        handle = files.hold()
+        self.addCleanup(system.release_file, handle)
+        self.window._collect_points()
+        self.assertEqual(self.shown, [])
+        self.assertIn("ещё идёт", self.errors[-1][1])
+
+    def test_a_refused_save_keeps_the_events_and_says_it_once(self):
+        first = run_job(self.plan(), Fake())
+        second = run_job(self.plan("20261208-110000-00000000"), Fake())
+        self.window.records_tab.store_calibration_points = lambda records: (
+            self.errors.append(records) and False
+        )
+        self.window.resume_jobs()
+        self.assertEqual(len(self.errors), 1)
+        self.assertTrue(first.events.exists())
+        self.assertTrue(second.events.exists())
+        self.assertEqual(self.told, [])
+
+    def test_a_job_that_measured_nothing_goes_without_a_word(self):
+        fake = Fake()
+        fake.broken.add("create")
+        files = run_job(self.plan(), fake)
+        self.window.resume_jobs()
+        self.assertFalse(files.directory.exists())
+        self.assertEqual(self.told, [])
+
+    def test_a_container_left_mounted_keeps_its_job_for_the_next_start(self):
+        """The plan is the only record of the folder it lies in."""
+        files = run_job(self.plan(), Fake())
+        orphan = self.root / "work" / container_name(1024)
+        orphan.write_bytes(b"")
+        with mock.patch.object(jobs, "remove_container", return_value=False):
+            self.window.resume_jobs()
+        self.assertTrue(files.done.exists())
+        self.assertTrue(orphan.exists())
+        self.assertEqual(len(self.told), 1)
+
+        self.window.resume_jobs()
+        self.assertFalse(files.directory.exists())
+        self.assertFalse(orphan.exists())
+        self.assertEqual(len(self.told), 1)
+
+    def test_a_point_disabled_since_stays_disabled(self):
+        files = run_job(self.plan(), Fake())
+        # A window followed the job up to its end and put every measurement,
+        # but died before marking the events as carried.
+        records = [
+            measurement.as_record("1.26.24")
+            for measurement in jobs.measurements_of(files, files.read_plan())
+        ]
+        tab = self.window.records_tab
+        tab.store_calibration_points(records)
+        files.mark_carried(len(files.read_events()))
+        tab.store.calibration[0].disabled = True
+
+        self.window.resume_jobs()
+
+        self.assertTrue(tab.store.calibration[0].disabled)
+        self.assertEqual(self.told, [])
+        self.assertFalse(files.directory.exists())
+
+    def test_nothing_to_resume_says_nothing(self):
+        self.window.resume_jobs()
+        self.assertEqual((self.told, self.shown, self.errors), ([], [], []))
 
 
 class ClockTests(DialogFixture):
