@@ -82,6 +82,7 @@ class PosixTests(unittest.TestCase):
         self.assertFalse(posix.launch_elevated(sys.executable, [], Path(".")))
         # Nothing to check signatures with: "could not tell", not "unsigned".
         self.assertIsNone(posix.file_signer(Path(sys.executable)))
+        self.assertIsNone(posix.network_drive(Path("/mnt/share")))
         self.assertEqual(posix.no_window_options(), {})
 
     def test_root_path_keeps_the_letter_without_a_slash(self):
@@ -125,6 +126,23 @@ class WindowsTests(unittest.TestCase):
         root = system.root_path(free)
         self.assertIsNone(system.cluster_size(root))
         self.assertEqual(system.volume_filesystem(root), "")
+
+    def test_a_local_folder_is_not_on_a_network_drive(self):
+        self.assertIsNone(system.network_drive(Path(self._dir.name)))
+
+    def test_a_remote_letter_is_named_and_a_unc_path_is_not(self):
+        from containerhelper.system import windows
+
+        kernel32 = ctypes.windll.kernel32
+        with mock.patch.object(
+            kernel32, "GetDriveTypeW", return_value=windows.DRIVE_REMOTE
+        ) as call:
+            self.assertEqual(system.network_drive(Path(r"z:\Data")), "Z:")
+            self.assertEqual(call.call_args.args[0].value, "z:\\")
+            # A UNC path has no letter to lose in another logon session.
+            self.assertIsNone(system.network_drive(Path(r"\\server\share\Data")))
+        with mock.patch.object(kernel32, "GetDriveTypeW", side_effect=OSError):
+            self.assertIsNone(system.network_drive(Path(r"Z:\Data")))
 
     def test_file_version_of_the_interpreter(self):
         version = system.file_version(Path(sys.executable))

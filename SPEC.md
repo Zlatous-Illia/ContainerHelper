@@ -1252,6 +1252,21 @@ The prompt is answered before the launch returns: a declined prompt is a
 failed launch, said at once, and the job's folder, holding only the plan, is
 removed.
 
+**A folder on a mapped network drive is refused before the prompt.** A
+drive letter mapped to a share belongs to the logon session that mapped it,
+and a process started through UAC lives in another one: the worker would not
+see the data folder or the working folder, would write no event, and the
+window would learn of it only after `START_GRACE`, as of a worker that never
+started. So a window without rights asks the drive type of both folders'
+letters (`system.network_drive`) and refuses, naming the folder and the
+letter. A window that has rights starts the worker in its own session, where
+the letter is there for both, and asks nothing. Rejected: warning and going
+on (the run fails a minute later all the same), and putting the share's UNC
+path into the plan instead of the letter — the elevated session may lack the
+credentials to the share, and whether it does is not known before the
+worker tries. A UNC path the person chose themselves is not refused: there
+is no letter to lose.
+
 **The plan in the arguments, not in a file.** A file can be replaced between
 the UAC prompt and the reading, and the worker runs with rights. The plan is
 compact JSON in base64: the job id, the data folder, the working folder, the

@@ -30,6 +30,11 @@ def mounted_drives() -> list[str]:
     return []
 
 
+def network_drive(path: Path) -> str | None:
+    """No drive letters, so none mapped to a share."""
+    return None
+
+
 def volume_filesystem(root: str) -> str:
     return ""
 

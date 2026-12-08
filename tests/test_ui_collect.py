@@ -269,6 +269,39 @@ class RightsTests(DialogFixture):
         self.assertFalse(hasattr(dialog, "elevate_button"))
 
 
+class NetworkDriveTests(DialogFixture):
+    """A mapped drive is not seen by the worker UAC starts: refused first."""
+
+    def setUp(self):
+        super().setUp()
+        self.worker = InProcessWorker(Fake())
+        self.addCleanup(self.worker.join)
+
+    def launched(self, remote, admin=False):
+        """Start with `remote` the one folder on a network drive."""
+        dialog = self.dialog()
+        dialog.with_self_check.setChecked(False)
+        dialog.launch_worker = self.worker
+        dialog.is_admin = lambda: admin
+        dialog.network_drive = lambda path: "Z:" if path == Path(remote) else None
+        dialog._start()
+        drain(dialog)
+        return len(self.worker.plans)
+
+    def test_a_working_folder_on_a_network_drive_is_refused(self):
+        self.assertEqual(self.launched(self.folder), 0)
+        self.assertIn("Рабочая папка", self.errors[-1][1])
+        self.assertIn("Z:", self.errors[-1][1])
+
+    def test_a_data_folder_on_a_network_drive_is_refused(self):
+        self.assertEqual(self.launched(self.folder / "data"), 0)
+        self.assertIn("Папка данных", self.errors[-1][1])
+
+    def test_a_window_with_rights_shares_its_drives_with_the_worker(self):
+        self.assertEqual(self.launched(self.folder, admin=True), 1)
+        self.assertEqual(self.errors, [])
+
+
 class RunTests(DialogFixture):
     """A full pass through the worker: measurements reach the outside."""
 

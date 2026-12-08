@@ -2,7 +2,7 @@
 
 Everything the program asks of the OS by hand — a volume's cluster size and
 filesystem, the mounted drives, an exe's version and who signed it,
-administrator rights, an elevated launch, the UI language, showing a file in
+administrator rights, an elevated launch, a mapped network drive, the UI language, showing a file in
 Explorer — lives here
 and only here. The modules above call these functions and never `ctypes`
 themselves; that is what lets
@@ -38,6 +38,7 @@ if IS_WINDOWS:
         is_held,
         launch_elevated,
         mounted_drives,
+        network_drive,
         no_window_options,
         release_file,
         reveal,
@@ -55,6 +56,7 @@ else:
         is_held,
         launch_elevated,
         mounted_drives,
+        network_drive,
         no_window_options,
         release_file,
         reveal,
@@ -73,6 +75,7 @@ __all__ = [
     "is_held",
     "launch_elevated",
     "mounted_drives",
+    "network_drive",
     "no_window_options",
     "release_file",
     "reveal",

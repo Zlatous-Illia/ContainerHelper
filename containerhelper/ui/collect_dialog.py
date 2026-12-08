@@ -267,6 +267,7 @@ class CollectDialog(QDialog):
         self.ask_directory = self._ask_directory
         self.find_install = find_install
         self.is_admin = system.is_admin
+        self.network_drive = system.network_drive
         self.file_signer = system.file_signer
         self.launch_worker = launch_worker
 
@@ -852,6 +853,9 @@ class CollectDialog(QDialog):
             )
             return
 
+        if not self._folders_reachable():
+            return
+
         busy = live_jobs(self._data_dir or default_data_dir())
         if busy:
             journal.note(f"collection not started: job {busy[0].name} still runs")
@@ -897,6 +901,33 @@ class CollectDialog(QDialog):
             f"collection worker started: job {plan.job_id}, {len(steps)} steps,"
             f" VeraCrypt {self._install.title}, working folder {self._workdir}"
         )
+
+    def _folders_reachable(self) -> bool:
+        """Whether the worker will see the data folder and the working folder.
+
+        A drive letter mapped to a network share belongs to the logon session
+        that mapped it; the worker, started through UAC, lives in another one
+        and does not see it. It would fail before writing a single event, and
+        the window would learn of it only after START_GRACE, as of a worker
+        that never started. Refused before the prompt, naming the folder. A
+        window with rights already starts the worker in its own session, and
+        the letter is there for both.
+        """
+        if self.is_admin():
+            return True
+        folders = (
+            (self._data_dir or default_data_dir(), "collect.dialog.network.data"),
+            (self._workdir, "collect.dialog.network.workdir"),
+        )
+        for folder, key in folders:
+            drive = self.network_drive(Path(folder))
+            if drive:
+                journal.note(f"collection not started: {folder} is on network drive {drive}")
+                self.report_error(
+                    tr("collect.dialog.network.title"), tr(key, path=folder, drive=drive)
+                )
+                return False
+        return True
 
     def attach(self, directory: Path) -> bool:
         """Follow a job that runs already: one left in the background, or

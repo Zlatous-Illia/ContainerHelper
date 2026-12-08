@@ -28,6 +28,9 @@ SHELL_EXECUTE_OK = 32
 #: sources it is python.exe, whose console would stand open the whole run.
 SW_HIDE = 0
 
+#: What GetDriveTypeW answers for a drive letter mapped to a network share.
+DRIVE_REMOTE = 4
+
 #: Buffer length for GetVolumeInformationW: MAX_PATH + 1, as its
 #: documentation asks.
 NAME_BUFFER = 261
@@ -68,6 +71,25 @@ def mounted_drives() -> list[str]:
         for index, letter in enumerate(string.ascii_uppercase)
         if mask & (1 << index)
     ]
+
+
+def network_drive(path: Path) -> str | None:
+    """The mapped network drive the path lies on, as 'Z:'.
+
+    None — a local drive, a UNC path, or it could not be told. Only a
+    letter is asked about: a letter mapped to a share belongs to the logon
+    session that mapped it, and a process started with rights through UAC
+    lives in another one and does not see it. A relative path is taken
+    against the working directory, which may itself be on such a drive.
+    """
+    drive = Path(os.path.abspath(path)).drive
+    if len(drive) != 2 or drive[1] != ":":
+        return None
+    try:
+        kind = ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root_path(drive)))
+    except (OSError, AttributeError):
+        return None
+    return drive.upper() if kind == DRIVE_REMOTE else None
 
 
 def volume_filesystem(root: str) -> str:
