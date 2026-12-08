@@ -19,7 +19,8 @@
   "records.factory_slack.id": "Werks-Kopierzuschlag {title}",
   "records.error.corrupt": "Die Datei {path} ist beschädigt und lässt sich nicht als JSON lesen: {error}. Sicherungskopie: {backup}",
   "records.error.read": "{path} konnte nicht gelesen werden: {error}",
-  "records.error.schema": "Schemaversion {version} wird nicht unterstützt; erwartet wird eine von: {supported}.",
+  "records.error.schema": "{path}: Schemaversion {version} wird nicht unterstützt; erwartet wird eine von: {supported}.",
+  "records.error.unreadable": "Nichts wurde gespeichert: Beim Öffnen von {path} konnten die Daten nicht gelesen werden, und Speichern würde jetzt leere Listen über die Einträge und die Messungen daneben schreiben. Machen Sie die Datei wieder lesbar — reparieren, ersetzen oder freigeben — und öffnen Sie {path} erneut. Grund: {error}",
   "records.error.write": "{path} konnte nicht geschrieben werden: {error}",
   "records.factory_point.id": "Werk {mib} MiB",
   "model.safety.ntfs.uncalibrated": "das NTFS-Modell ist nicht kalibriert: der Standardwert",
@@ -588,6 +589,7 @@
   "collect.dialog.log.nothing": "Es ließ sich nichts messen.",
   "collect.dialog.note": "Automatische Erfassung",
   "collect.dialog.note.version": "Automatische Erfassung, VeraCrypt {version}",
+  "collect.unreadable": "Die automatische Erfassung startet nicht: Beim Öffnen von {path} konnten die Daten nicht gelesen werden, und die Messungen könnten nirgends gespeichert werden. Machen Sie die Datei wieder lesbar und öffnen Sie {path} erneut. Grund: {error}",
   "calibration.intro.title": "Wie man einen Punkt misst",
   "calibration.intro.text": "Von Hand: Erstellen Sie in VeraCrypt einen leeren Container der passenden Größe mit NTFS und Schnellformatierung, binden Sie ihn ein, klicken Sie in seiner Zeile auf „Messen“, trennen Sie ihn danach und löschen Sie die Datei. Hinein muss nichts — die Metadaten hängen nur von der Volumegröße ab.\n„Automatisch erfassen…“ erledigt all das selbst, mit demselben VeraCrypt.",
   "calibration.intro.factory": {

@@ -445,8 +445,11 @@ class RecordsTab(QWidget):
             self.store = Store.load(path)
         except StoreError as exc:
             self.report_error(tr("records.open_failed"), str(exc))
-            journal.note(f"{Path(path).name}: could not be read, starting empty: {exc}")
-            self.store = Store(path=Path(path))
+            journal.note(
+                f"{Path(path).name}: could not be read, starting empty,"
+                f" saving refused until it is opened again: {exc}"
+            )
+            self.store = Store(path=Path(path), unreadable=str(exc))
             self.refresh()
             return False
         if self.store.migrated:
@@ -457,6 +460,7 @@ class RecordsTab(QWidget):
             try:
                 self.store.save()
             except StoreError as exc:
+                journal.note(f"{self.store.path.name}: not saved: {exc}")
                 self.report_error(tr("records.save_failed"), str(exc))
         self.refresh()
         self.recordsChanged.emit()
@@ -481,6 +485,7 @@ class RecordsTab(QWidget):
         try:
             self.store.save()
         except StoreError as exc:
+            journal.note(f"{self.store.path.name}: not saved: {exc}")
             self.report_error(tr("records.save_failed"), str(exc))
             return
         self.refresh()

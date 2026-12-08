@@ -1756,7 +1756,8 @@ would miss the one nobody remembered. A record is named by its id, and a
 measurement, which has none, by its size and file set; order alone is no
 change. The move of measurements out of an old single-file store is
 written once, when it is read: the save after it starts from the moved
-state. So is a records file that could not be read and was started empty.
+state. So is a records file that could not be read and was started empty;
+the save refused after it is told as an error.
 
 The log's own words are English whatever the interface speaks: a log is
 read by whoever answers an issue. An error text the person was shown is
@@ -2660,7 +2661,14 @@ and whether a chart has enough width in the grid on a real screen.
   taken.
 - The JSON is corrupted — offer to open the `.bak`, do not overwrite the
   original. The message names the file that failed to read: there are two of
-  them.
+  them. The tab then starts empty, and that empty store refuses every save
+  (`Store.unreadable`) until the file is opened again and reads: saved, it
+  would write empty lists over both files — the measurements too, when only
+  the records were damaged — and copy the damaged file into the `.bak` over
+  the last good copy. An edit made meanwhile stays in memory, as with a
+  folder that cannot be written. Automatic collection does not start on such
+  a store: hours of measurements would be refused at every save and lost
+  when the file is opened again.
 - No write permission for the JSON — a message with the path; the data stays in
   memory.
 - VeraCrypt not found — say where we looked and ask for the folder; collection

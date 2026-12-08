@@ -19,7 +19,8 @@
   "records.factory_slack.id": "Holgura de copia de fábrica {title}",
   "records.error.corrupt": "El archivo {path} está dañado y no se lee como JSON: {error}. Copia de seguridad: {backup}",
   "records.error.read": "No se pudo leer {path}: {error}",
-  "records.error.schema": "La versión de esquema {version} no es compatible; se esperaba una de: {supported}.",
+  "records.error.schema": "{path}: La versión de esquema {version} no es compatible; se esperaba una de: {supported}.",
+  "records.error.unreadable": "No se guardó nada: al abrir {path} no se pudieron leer los datos, y guardar ahora escribiría listas vacías sobre los registros y las mediciones junto a ellos. Haga que el archivo vuelva a ser legible (repárelo, reemplácelo o desbloquéelo) y vuelva a abrir {path}. Motivo: {error}",
   "records.error.write": "No se pudo escribir {path}: {error}",
   "records.factory_point.id": "De fábrica {mib} MiB",
   "model.safety.ntfs.uncalibrated": "el modelo NTFS no está calibrado: valor por defecto",
@@ -588,6 +589,7 @@
   "collect.dialog.log.nothing": "No se pudo medir nada.",
   "collect.dialog.note": "Recopilación automática",
   "collect.dialog.note.version": "Recopilación automática, VeraCrypt {version}",
+  "collect.unreadable": "La recopilación automática no se inicia: al abrir {path} no se pudieron leer los datos, y las mediciones no tendrían dónde guardarse. Haga que el archivo vuelva a ser legible y vuelva a abrir {path}. Motivo: {error}",
   "calibration.intro.title": "Cómo tomar un punto",
   "calibration.intro.text": "A mano: cree en VeraCrypt un contenedor vacío del tamaño adecuado con NTFS y formato rápido, móntelo, pulse «Medir» en su fila, luego desmóntelo y elimine el archivo. No hace falta meter nada dentro — los metadatos dependen solo del tamaño del volumen.\n«Recopilar automáticamente…» hace todo esto por sí mismo, con el mismo VeraCrypt.",
   "calibration.intro.factory": {

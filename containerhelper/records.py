@@ -1000,7 +1000,12 @@ def _read_json(path: Path) -> dict[str, Any]:
     if version not in SUPPORTED_SCHEMAS:
         supported = ", ".join(str(item) for item in SUPPORTED_SCHEMAS)
         raise StoreError(
-            tr("records.error.schema", version=repr(version), supported=supported)
+            tr(
+                "records.error.schema",
+                path=path,
+                version=repr(version),
+                supported=supported,
+            )
         )
     return raw
 
@@ -1103,6 +1108,12 @@ class Store:
     calibration_path: Path | None = None
     #: Where a save tells what it changed, one line per record.
     log: Callable[[str], None] = staticmethod(journal.note)
+    #: Why the files could not be read. Not empty means this store stands in
+    #: for files it never saw, and a save refuses: it would write the empty
+    #: lists over both of them — the calibration too, when only the records
+    #: were damaged — and put the damaged file into the `.bak` in place of
+    #: the last good copy.
+    unreadable: str = ""
 
     def __post_init__(self) -> None:
         self.path = Path(self.path)
@@ -1184,6 +1195,10 @@ class Store:
         return store
 
     def save(self) -> None:
+        if self.unreadable:
+            raise StoreError(
+                tr("records.error.unreadable", path=self.path, error=self.unreadable)
+            )
         _write_json(
             self.path,
             {

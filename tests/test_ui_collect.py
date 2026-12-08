@@ -28,7 +28,7 @@ from containerhelper.collect import (  # noqa: E402
     Step,
 )
 from containerhelper.model import MIB  # noqa: E402
-from containerhelper.records import Record  # noqa: E402
+from containerhelper.records import Record, Store  # noqa: E402
 from containerhelper.veracrypt import VeraCrypt, install_at  # noqa: E402
 from containerhelper.ui.app import MainWindow  # noqa: E402
 from containerhelper.ui.collect_dialog import (  # noqa: E402
@@ -394,6 +394,20 @@ class TabTests(unittest.TestCase):
         self.window.calibration_tab.collectRequested.connect(lambda: asked.append(True))
         self.window.calibration_tab.collect_button.click()
         self.assertEqual(asked, [True])
+
+    def test_an_unreadable_store_does_not_start_a_collection(self):
+        """Its measurements would be refused at every save and then lost."""
+        errors = []
+        self.window.records_tab.report_error = lambda *args: errors.append(args)
+        self.window.records_tab.store = Store(
+            path=Path(self._dir.name) / "Records.json", unreadable="damaged"
+        )
+        built = []
+        self.window.build_collect_dialog = lambda: built.append(True)
+        self.window._collect_points()
+        self.assertEqual(built, [])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("damaged", errors[0][1])
 
     def test_the_window_hands_the_dialog_its_store_and_data_folder(self):
         dialog = self.window.build_collect_dialog()

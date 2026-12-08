@@ -19,7 +19,8 @@
   "records.factory_slack.id": "Factory copy slack {title}",
   "records.error.corrupt": "The file {path} is damaged and does not read as JSON: {error}. Backup copy: {backup}",
   "records.error.read": "Could not read {path}: {error}",
-  "records.error.schema": "Schema version {version} is not supported; expected one of: {supported}.",
+  "records.error.schema": "{path}: Schema version {version} is not supported; expected one of: {supported}.",
+  "records.error.unreadable": "Nothing was saved: the data could not be read when {path} was opened, and saving now would write empty lists over the records and the measurements next to them. Make the file readable again — repair, replace or unlock it — and open {path} again. Why it could not be read: {error}",
   "records.error.write": "Could not write {path}: {error}",
   "records.factory_point.id": "Factory {mib} MiB",
   "model.safety.ntfs.uncalibrated": "the NTFS model is not calibrated: the default value",
@@ -588,6 +589,7 @@
   "collect.dialog.log.nothing": "Nothing could be measured.",
   "collect.dialog.note": "Automatic collection",
   "collect.dialog.note.version": "Automatic collection, VeraCrypt {version}",
+  "collect.unreadable": "Automatic collection does not start: the data could not be read when {path} was opened, and the measurements would have nowhere to be saved. Make the file readable again and open {path} again. Why it could not be read: {error}",
   "calibration.intro.title": "How to take a point",
   "calibration.intro.text": "By hand: create an empty container of the right size in VeraCrypt with NTFS and quick format, mount it, press \"Measure\" in its row, then unmount it and delete the file. Nothing needs to go inside — the metadata depends only on the volume size.\n\"Collect automatically…\" does all of this itself, with the same VeraCrypt.",
   "calibration.intro.factory": {

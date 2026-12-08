@@ -20,7 +20,8 @@
   "records.factory_slack.id": "出厂复制开销 {title}",
   "records.error.corrupt": "文件 {path} 已损坏，无法按 JSON 读取：{error}。备份：{backup}",
   "records.error.read": "无法读取 {path}：{error}",
-  "records.error.schema": "不支持架构版本 {version}；应为以下之一：{supported}。",
+  "records.error.schema": "{path}：不支持架构版本 {version}；应为以下之一：{supported}。",
+  "records.error.unreadable": "未保存任何内容：打开 {path} 时数据无法读取，现在保存会用空列表覆盖记录及其旁边的测量。请让文件重新可读（修复、替换或解除占用），然后重新打开 {path}。无法读取的原因：{error}",
   "records.error.write": "无法写入 {path}：{error}",
   "records.factory_point.id": "出厂 {mib} MiB",
   "model.safety.ntfs.uncalibrated": "NTFS 模型未校准：使用默认值",
@@ -578,6 +579,7 @@
   "collect.dialog.log.nothing": "未能测量任何内容。",
   "collect.dialog.note": "自动采集",
   "collect.dialog.note.version": "自动采集，VeraCrypt {version}",
+  "collect.unreadable": "自动采集未启动：打开 {path} 时数据无法读取，测量结果将无处保存。请让文件重新可读，然后重新打开 {path}。无法读取的原因：{error}",
   "calibration.intro.title": "如何测量一个点",
   "calibration.intro.text": "手动：在 VeraCrypt 中以 NTFS 和快速格式化创建所需大小的空容器，挂载它，在其所在行按“测量”，然后卸载并删除文件。里面无需放任何东西——元数据只取决于卷大小。\n“自动采集…”会自行完成这一切，用的是同一个 VeraCrypt。",
   "calibration.intro.factory": {

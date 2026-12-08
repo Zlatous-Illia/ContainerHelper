@@ -110,6 +110,43 @@ class RecordsTabTests(unittest.TestCase):
         self.assertEqual(len(self.errors), 1)
         self.assertIn("повреждён", self.errors[0][1])
 
+    def test_a_corrupt_file_is_not_saved_over(self):
+        """The edit stays in memory; the damaged file and the points stay."""
+        broken = Path(self._dir.name) / "broken.json"
+        Store(path=broken, calibration=[reference.CACHE_4]).save()
+        points = broken.with_name("Calibration.json").read_text(encoding="utf-8")
+        good = broken.read_text(encoding="utf-8")
+        Store(path=broken).backup_path.write_text(good, encoding="utf-8")
+        broken.write_text("{oops", encoding="utf-8")
+        self.tab.load_from(broken)
+        self.errors.clear()
+
+        self.tab.store.records.append(reference.CACHE_1)
+        self.tab.save_store()
+        self.assertEqual(broken.read_text(encoding="utf-8"), "{oops")
+        self.assertEqual(self.tab.store.backup_path.read_text(encoding="utf-8"), good)
+        self.assertEqual(
+            broken.with_name("Calibration.json").read_text(encoding="utf-8"), points
+        )
+        self.assertEqual(len(self.errors), 1)
+        self.assertIn(str(broken), self.errors[0][1])
+
+        broken.write_text('{"schema": 7, "records": []}', encoding="utf-8")
+        self.assertTrue(self.tab.load_from(broken))
+        self.tab.store.records.append(reference.CACHE_1)
+        self.tab.save_store()
+        self.assertEqual(len(self.errors), 1)
+        reread = Store.load(broken)
+        self.assertEqual(len(reread.records), 1)
+        self.assertEqual(len(reread.calibration), 1)
+
+    def test_an_unknown_schema_names_its_file(self):
+        """There are two files, and either may carry the alien schema."""
+        alien = Path(self._dir.name) / "Calibration.json"
+        alien.write_text('{"schema": 99, "calibration": []}', encoding="utf-8")
+        self.assertFalse(self.tab.load_from(Path(self._dir.name) / "Records.json"))
+        self.assertIn(str(alien), self.errors[0][1])
+
     def test_unknown_schema_is_reported(self):
         alien = Path(self._dir.name) / "alien.json"
         alien.write_text('{"schema": 99, "records": []}', encoding="utf-8")

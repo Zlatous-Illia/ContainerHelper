@@ -556,6 +556,15 @@ class MainWindow(QMainWindow):
         return dialog
 
     def _collect_points(self) -> None:
+        store = self.records_tab.store
+        if store.unreadable:
+            # Hours of measurements would pile up in memory, each refused at
+            # its save, and be lost when the file is opened again.
+            self.records_tab.report_error(
+                tr("records.open_failed"),
+                tr("collect.unreadable", path=store.path, error=store.unreadable),
+            )
+            return
         dialog = self.build_collect_dialog()
         dialog.exec()
         # A hidden child would still hear every language switch and read the
