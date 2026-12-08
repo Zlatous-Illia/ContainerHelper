@@ -74,6 +74,15 @@ def no_window_options() -> dict[str, object]:
     return {}
 
 
+def autostart_command() -> str | None:
+    """No Run key here; the Linux and macOS steps bring their own."""
+    return None
+
+
+def set_autostart(command: str | None) -> bool:
+    return False
+
+
 # --- a file held open as a sign of life ------------------------------------
 #
 # `flock` stands in for Windows' unshared open: the lock goes with the

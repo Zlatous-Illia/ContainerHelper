@@ -12,6 +12,7 @@ import locale
 import os
 import string
 import subprocess
+import winreg
 from ctypes import wintypes
 from pathlib import Path
 
@@ -245,6 +246,47 @@ def no_window_options() -> dict[str, object]:
     self-check and the file sets — would blink a console on the screen.
     """
     return {"creationflags": subprocess.CREATE_NO_WINDOW}
+
+
+# --- starting with Windows --------------------------------------------------
+#
+# The current user's Run key: the program starts without rights, so it needs
+# no elevation to write the key, and none at the logon either.
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+#: The value's name. One for every copy: the key says which copy starts.
+RUN_VALUE = "ContainerHelper"
+
+
+def autostart_command() -> str | None:
+    """The command Windows runs for us at logon; None — there is none."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            value, kind = winreg.QueryValueEx(key, RUN_VALUE)
+    except OSError:
+        return None
+    if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) or not isinstance(value, str):
+        return None
+    return value
+
+
+def set_autostart(command: str | None) -> bool:
+    """Write the command into the Run key, or remove it: None. False — the
+    registry refused; nothing that was there is lost on a refusal."""
+    try:
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            if command is None:
+                try:
+                    winreg.DeleteValue(key, RUN_VALUE)
+                except FileNotFoundError:
+                    pass
+            else:
+                winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, command)
+    except OSError:
+        return False
+    return True
 
 
 # --- a file held open as a sign of life ------------------------------------

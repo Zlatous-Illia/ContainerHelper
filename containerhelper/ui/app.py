@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QSettings, QTimer, qVersion
+from PySide6.QtCore import QByteArray, QEvent, QSettings, QTimer, Signal, qVersion
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -19,18 +21,21 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QSystemTrayIcon,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from .. import __version__, charts, jobs, journal, updates
+from .. import __version__, charts, jobs, journal, system, updates
 from ..fileset import FILE_SETS
 from ..formatting import DEFAULT_UNIT, UNITS, unit_by_key
 from ..i18n import LANGUAGES, REFERENCE, catalog, current, meta, tr, tr_n
 from ..model import CopySlackModel, MetadataModel, SafetyModel
 from ..paths import (
+    DATA_ARGUMENT,
     DataDirError,
+    program_dir,
     records_path,
     resolve_data_dir,
     settings_path,
@@ -48,12 +53,14 @@ from .chart_window import (
     ChartWindow,
     has_point,
 )
-from .collect_dialog import CollectDialog
+from .collect_dialog import CLOSE_BACKGROUND, CLOSE_STOP, CollectDialog
+from .instance import SingleInstance, tell_first
 from .language import APPLIED, apply_language, load_language, repeated_change
 from .path_picker import PickerState
 from .model_tab import ModelTab
 from .records_tab import CHOOSE as RECORDS_CHOOSE, NEW as RECORDS_NEW, RecordsTab
 from .journal_dialog import JournalDialog, stored_keep_days
+from .tray import Tray
 from .update_check import UpdateCheck, UpdateDialog
 from .table import (
     TextComboBox,
@@ -92,6 +99,22 @@ PICKER_LAYOUT_KEY = "picker/layout"
 UPDATES_AUTO_KEY = "updates/auto"
 UPDATES_LAST_KEY = "updates/last_check"
 UPDATES_ANNOUNCED_KEY = "updates/announced"
+#: Closing the window quits instead of hiding it to the tray. Off unless the
+#: person turns it on. And whether the person was told once that a closed
+#: window lives on in the tray.
+EXIT_ON_CLOSE_KEY = "window/exit_on_close"
+TRAY_TOLD_KEY = "window/tray_told"
+
+#: The tray message's title at the end of a collection, by whether it was
+#: cut short.
+RUN_ENDED_TITLES = {
+    False: "app.tray.collect.done",
+    True: "app.tray.collect.stopped",
+}
+
+#: Start with the window hidden in the tray: what starting with Windows asks
+#: for. Without a tray the window shows all the same.
+TRAY_ARGUMENT = "--tray"
 
 #: Tab ids. Kept in constants because the active tab's name goes into the
 #: settings: the number used to go there, and one reordering of the tabs was
@@ -174,6 +197,15 @@ VIEW_CHARTS = {
 JOURNAL = Spec("action.tools.journal")
 CHECK_UPDATES = Spec("action.help.updates")
 AUTO_UPDATES = Spec("action.help.updates.auto", "app.updates.auto.tip", checkable=True)
+#: Starting with Windows. Its tooltip says which copy starts when it is not
+#: this one, so it has none in the spec: the window sets it.
+AUTOSTART = Spec("action.tools.autostart", checkable=True)
+EXIT_ON_CLOSE = Spec("action.tools.exit_on_close", "app.exit_on_close.tip", checkable=True)
+#: The tray's menu: the window, the collection followed in the background,
+#: and Exit — the File menu's own action.
+TRAY_SHOW = Spec("action.tray.show")
+TRAY_COLLECT = Spec("action.tray.collect")
+TRAY_STOP = Spec("action.tray.stop")
 ABOUT = Spec("action.help.about")
 ABOUT_QT = Spec("action.help.about_qt")
 
@@ -214,12 +246,15 @@ def _is_profile_point(record: Record) -> bool:
 
 
 class MainWindow(QMainWindow):
+    #: The window has closed for good, not to the tray: the program ends.
+    quitRequested = Signal()
+
     def __init__(self, data_dir: Path | None = None) -> None:
         super().__init__()
         self.resize(880, 900)
         self.setMinimumWidth(MIN_WINDOW_WIDTH)
 
-        self.data_dir = data_dir or self._ask_data_dir()
+        self.data_dir = data_dir or find_data_dir(self)
         # The settings live next to the data, not in the registry: the portable
         # data folder is carried around whole, and there is no reason to leave
         # a trace outside it.
@@ -245,10 +280,23 @@ class MainWindow(QMainWindow):
         self.inform = lambda title, text: QMessageBox.information(self, title, text)
         #: The collection dialog's showing: modal, so replaced in tests.
         self.show_collect_dialog = lambda dialog: dialog.exec()
+        #: The collection dialog while it is shown or follows a job hidden,
+        #: from the tray; None — no collection is followed.
+        self._collect: CollectDialog | None = None
+        #: Whether there is a notification area. Offscreen there is none, and
+        #: a test that wants the tray says yes here.
+        self.tray_available = QSystemTrayIcon.isSystemTrayAvailable
+        #: Starting with Windows: the Run key, read and written by hand.
+        self.read_autostart = system.autostart_command
+        self.write_autostart = system.set_autostart
+        #: The window is closing for good: the close event must not hide it.
+        self._quitting = False
 
         self.update_check = UpdateCheck(__version__, self)
         self.update_check.finished.connect(self._on_update_checked)
         self._update_dialog: UpdateDialog | None = None
+        #: A release the automatic check found while the window was hidden.
+        self._pending_release: updates.Release | None = None
 
         self.calc_tab = CalcTab(self.models, self.safety)
         self.records_tab = RecordsTab(
@@ -315,37 +363,28 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.tabs)
         self.setCentralWidget(central)
         self._build_menus()
+        self.tray = Tray(
+            [
+                self.commands[TRAY_SHOW.id],
+                SEPARATOR,
+                self.commands[TRAY_COLLECT.id],
+                self.commands[TRAY_STOP.id],
+                SEPARATOR,
+                self.commands[EXIT.id],
+            ],
+            self.bring_up,
+            self,
+        )
+        #: Shown here and not by the tray: its own slot for the notice would
+        #: be a second copy of the same call.
+        self.notify = self.tray.notify
         self.retranslate()
+        self._refresh_tray()
 
         self.records_tab.load_from(records_path(self.data_dir))
         self.model_tab.set_safety_mib(self.calc_tab.safety_spin.value())
         self.model_tab.set_auto_safety(self.calc_tab.auto_safety.isChecked())
         self._restore_preferences()
-
-    # --- data folder -------------------------------------------------------
-
-    def _ask_data_dir(self) -> Path:
-        """Find the data folder; ask if the program's folder is not writable.
-
-        Quietly moving to some other directory is not allowed: the portable
-        data folder would then silently stop being portable, and on another
-        machine the data would not travel with it.
-        """
-        try:
-            found, _origin = resolve_data_dir()
-        except DataDirError as exc:
-            found, _origin = None, str(exc)
-        if found is not None:
-            return found
-
-        QMessageBox.information(
-            self, tr("app.data_dir.title"), tr("app.data_dir.text")
-        )
-        chosen = QFileDialog.getExistingDirectory(self, tr("app.data_dir.pick"))
-        target = Path(chosen) if chosen else Path.home() / "ContainerHelper"
-        target.mkdir(parents=True, exist_ok=True)
-        remember_data_dir(target)
-        return target
 
     # --- models ------------------------------------------------------------
 
@@ -554,9 +593,41 @@ class MainWindow(QMainWindow):
             forbidden_sizes=RECOMMENDED_MIB,
         )
         dialog.pointMeasured.connect(self.records_tab.store_calibration_point)
+        dialog.runEnded.connect(self._on_run_ended)
+        dialog.progress.valueChanged.connect(lambda _value: self._refresh_tray())
+        # Following on from the tray needs a tray, and a window that goes
+        # there when closed; at the program's exit the job is let go.
+        dialog.keep_in_background = lambda: not self._quitting and self.hides_to_tray()
         return dialog
 
     def _collect_points(self) -> None:
+        """Show the collection dialog: the one following a job from the tray,
+        or a new one."""
+        dialog = self._collect
+        if dialog is not None and dialog.isVisible():
+            # Asked again from the tray while it is open: a second exec of
+            # one dialog returns at once, and Qt warns.
+            dialog.raise_()
+            dialog.activateWindow()
+            return
+        if dialog is None:
+            dialog = self._new_collect_dialog()
+            if dialog is None:
+                return
+            self._collect = dialog
+            self._refresh_tray()
+        try:
+            self.show_collect_dialog(dialog)
+        finally:
+            # Left in the background, it goes on following the job, hidden;
+            # otherwise a hidden child would still hear every language switch
+            # and read the disk for its scope.
+            if dialog.running():
+                self._refresh_tray()
+            else:
+                self._drop_collect()
+
+    def _new_collect_dialog(self) -> CollectDialog | None:
         store = self.records_tab.store
         if store.unreadable:
             # Hours of measurements would pile up in memory, each refused at
@@ -565,7 +636,7 @@ class MainWindow(QMainWindow):
                 tr("records.open_failed"),
                 tr("collect.unreadable", path=store.path, error=store.unreadable),
             )
-            return
+            return None
         dialog = self.build_collect_dialog()
         # A collection running without a window is followed, not refused: it
         # may have been left in the background a minute ago.
@@ -574,17 +645,38 @@ class MainWindow(QMainWindow):
             # Two at once is what the start refuses; if they run anyway, the
             # others are carried at a start that finds them dead.
             journal.note(f"collection job {extra.name} also runs, not followed")
-        try:
-            if live and not dialog.attach(live[0]):
-                self.records_tab.report_error(
-                    tr("collect.dialog.busy.title"), tr("collect.dialog.busy")
-                )
-                return
-            self.show_collect_dialog(dialog)
-        finally:
-            # A hidden child would still hear every language switch and read
-            # the disk for its scope.
+        if live and not dialog.attach(live[0]):
             dialog.deleteLater()
+            self.records_tab.report_error(
+                tr("collect.dialog.busy.title"), tr("collect.dialog.busy")
+            )
+            return None
+        return dialog
+
+    def _drop_collect(self) -> None:
+        dialog, self._collect = self._collect, None
+        if dialog is not None:
+            dialog.deleteLater()
+        self._refresh_tray()
+
+    def _on_run_ended(self, interrupted: bool, text: str) -> None:
+        """A collection ended. Told from the tray if its dialog is not on
+        screen, and a dialog nobody looks at is let go."""
+        dialog = self._collect
+        if dialog is None or dialog.isVisible():
+            self._refresh_tray()
+            return
+        self.notify(tr(RUN_ENDED_TITLES[interrupted]), text)
+        self._drop_collect()
+
+    def _stop_collection(self) -> None:
+        dialog = self._collect
+        if dialog is None or not dialog.stop_button.isEnabled():
+            self._refresh_tray()
+            return
+        if self.confirm(tr("app.tray.stop.title"), tr("app.tray.stop.text")):
+            dialog.stop()
+            self._refresh_tray()
 
     def resume_jobs(self) -> None:
         """What collections did while no window was open, at the start.
@@ -624,10 +716,24 @@ class MainWindow(QMainWindow):
             for files, plan in finished:
                 if plan is None or jobs.remove_orphans(plan.workdir):
                     files.discard()
+        # Started hidden with Windows, the program says it from the tray and
+        # follows a live job hidden: no window pops up at sign-in.
+        hidden = not self.isVisible() and self.hides_to_tray()
         if carried:
-            self.inform(tr("app.jobs.carried.title"), tr_n("app.jobs.carried", carried))
+            say = self.notify if hidden else self.inform
+            say(tr("app.jobs.carried.title"), tr_n("app.jobs.carried", carried))
         if found.live:
-            self._collect_points()
+            if hidden:
+                self._follow_hidden()
+            else:
+                self._collect_points()
+
+    def _follow_hidden(self) -> None:
+        """Follow a live job without showing its dialog: Collection
+        progress… in the tray shows it."""
+        if self._collect is None:
+            self._collect = self._new_collect_dialog()
+            self._refresh_tray()
 
     def _remove_slack(self, record) -> None:
         """Remove a copy-slack measurement for good: disabling it is pointless.
@@ -704,7 +810,7 @@ class MainWindow(QMainWindow):
                 lambda: self._on_tab(TAB_RECORDS, self.records_tab.commands[RECORDS_CHOOSE.id]),
             ),
             SEPARATOR,
-            add(EXIT, self.close),
+            add(EXIT, self.quit_program),
         ]
         view_entries = [
             add(spec, lambda tab_id=tab_id: self._select_tab(tab_id))
@@ -724,7 +830,14 @@ class MainWindow(QMainWindow):
             self.calibration_tab.commands[RESET_ALL.id],
             SEPARATOR,
             add(JOURNAL, self.show_journal),
+            SEPARATOR,
+            add(AUTOSTART, self._on_autostart_toggled),
+            add(EXIT_ON_CLOSE, self._on_exit_on_close_toggled),
         ]
+        self.commands[AUTOSTART.id].setVisible(system.IS_WINDOWS)
+        add(TRAY_SHOW, self.bring_up)
+        add(TRAY_COLLECT, self._collect_points)
+        add(TRAY_STOP, self._stop_collection)
         auto_updates = add(AUTO_UPDATES)
         auto_updates.toggled.connect(
             lambda checked: self.settings.setValue(UPDATES_AUTO_KEY, checked)
@@ -806,7 +919,13 @@ class MainWindow(QMainWindow):
             manual or updates.worth_announcing(outcome, announced)
         ):
             self.settings.setValue(UPDATES_ANNOUNCED_KEY, outcome.release.name)
-            self._show_release(outcome.release)
+            if manual or self.isVisible() or not self.hides_to_tray():
+                self._show_release(outcome.release)
+            else:
+                # Started hidden with Windows: a window popping up over
+                # the desktop at sign-in was not asked for. Shown when the
+                # window is.
+                self._pending_release = outcome.release
             return
         if not manual:
             # The automatic check is silent about everything else: a person
@@ -893,6 +1012,8 @@ class MainWindow(QMainWindow):
         # The language names are not translated: each is in its own language.
         self.language_label.setText(tr("app.language"))
         self.language_combo.setToolTip(tr("app.language.tip"))
+        self._refresh_autostart()
+        self._refresh_tray()
 
     def event(self, event) -> bool:
         if repeated_change(self, event):
@@ -979,6 +1100,9 @@ class MainWindow(QMainWindow):
         self.commands[AUTO_UPDATES.id].setChecked(
             self.settings.value(UPDATES_AUTO_KEY, False, type=bool)
         )
+        self.commands[EXIT_ON_CLOSE.id].setChecked(
+            self.settings.value(EXIT_ON_CLOSE_KEY, False, type=bool)
+        )
 
         remember = self.settings.value(REMEMBER_TAB_KEY, True, type=bool)
         self.remember_tab.setChecked(remember)
@@ -1049,22 +1173,237 @@ class MainWindow(QMainWindow):
     def _ask_confirmation(self, title: str, text: str) -> bool:
         return QMessageBox.question(self, title, text) == QMessageBox.Yes
 
+    # --- tray and exit -----------------------------------------------------
+
+    def hides_to_tray(self) -> bool:
+        """Whether closing the window hides it rather than ends the program."""
+        return self.tray_available() and not self.commands[EXIT_ON_CLOSE.id].isChecked()
+
+    def bring_up(self) -> None:
+        """Show the window from the tray, or for a second launch."""
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        # A modal window open over it keeps the input: that is the one to
+        # bring forward.
+        modal = QApplication.activeModalWidget()
+        if modal is not None:
+            modal.raise_()
+            modal.activateWindow()
+        release, self._pending_release = self._pending_release, None
+        if release is not None:
+            self._show_release(release)
+
+    def hide_to_tray(self) -> None:
+        # Stored now, not at the exit: a program that lives in the tray is
+        # often ended by the sign-out, and its window never closes.
+        self._store_preferences()
+        self.hide()
+        if not self.settings.value(TRAY_TOLD_KEY, False, type=bool):
+            self.notify(tr("app.tray.hidden.title"), tr("app.tray.hidden"))
+            self.settings.setValue(TRAY_TOLD_KEY, True)
+
+    def quit_program(self) -> None:
+        """End the program: File, Exit and the tray's Exit.
+
+        Not while a modal window is open — the tray's menu still works then,
+        and the question would open inside the one already asked: that
+        window is brought forward instead.
+        """
+        if QApplication.activeModalWidget() is not None:
+            self.bring_up()
+            return
+        if self._may_quit():
+            self._quitting = True
+            self.close()
+
+    def _may_quit(self) -> bool:
+        """Ask about a collection still followed: stop it, leave it running
+        without the program, or stay.
+
+        Either way the program ends at once: the worker stops by itself
+        between steps, carrying a started VeraCrypt call through, and what it
+        measured is carried at the next start.
+        """
+        dialog = self._collect
+        if dialog is None or not dialog.running():
+            return True
+        # Asked as at a close without the tray: the background no longer
+        # means the tray, the program is going.
+        self._quitting = True
+        try:
+            choice = dialog.ask_close()
+        finally:
+            self._quitting = False
+        if choice == CLOSE_STOP:
+            if not dialog.stop():
+                return False
+        elif choice != CLOSE_BACKGROUND:
+            return False
+        dialog.let_go()
+        return True
+
     def closeEvent(self, event) -> None:
+        if not self._quitting:
+            if self.hides_to_tray():
+                event.ignore()
+                self.hide_to_tray()
+                return
+            if not self._may_quit():
+                event.ignore()
+                return
+        self._quitting = True
         self._store_preferences()
         super().closeEvent(event)
+        self.tray.hide()
+        self.quitRequested.emit()
+
+    def _refresh_tray(self) -> None:
+        """The tray's collection items and its tooltip, from the dialog that
+        follows a job."""
+        dialog = self._collect
+        running = dialog is not None and dialog.running()
+        self.commands[TRAY_COLLECT.id].setEnabled(running)
+        self.commands[TRAY_STOP.id].setEnabled(running and dialog.stop_button.isEnabled())
+        tip = tr("app.title")
+        if running:
+            bar = dialog.progress
+            percent = 100 * bar.value() // max(bar.maximum(), 1)
+            tip = tr("app.tray.tip.collecting", title=tip, percent=percent)
+        self.tray.set_tooltip(tip)
+
+    # --- starting with Windows -----------------------------------------------
+
+    def autostart_command(self) -> str:
+        return autostart_command(self.data_dir)
+
+    def _refresh_autostart(self) -> None:
+        """Ticked when the Run key starts this copy. One that starts another
+        copy — a portable folder that moved, a second copy — is named in the
+        tooltip: ticking the item points the key here."""
+        action = self.commands[AUTOSTART.id]
+        found = self.read_autostart()
+        action.blockSignals(True)
+        action.setChecked(found == self.autostart_command())
+        action.blockSignals(False)
+        elsewhere = found is not None and not action.isChecked()
+        action.setToolTip(
+            tr("app.autostart.elsewhere", command=found) if elsewhere else tr("app.autostart.tip")
+        )
+
+    def _on_autostart_toggled(self, checked: bool) -> None:
+        command = self.autostart_command() if checked else None
+        if self.write_autostart(command):
+            journal.note(f"autostart {'set: ' + command if command else 'removed'}")
+        else:
+            journal.note("autostart not changed: the registry refused")
+            self.records_tab.report_error(tr("app.autostart.failed.title"), tr("app.autostart.failed"))
+        self._refresh_autostart()
+
+    def _on_exit_on_close_toggled(self, checked: bool) -> None:
+        self.settings.setValue(EXIT_ON_CLOSE_KEY, checked)
+
+
+def find_data_dir(parent: QWidget | None = None) -> Path:
+    """Find the data folder; ask if the program's folder is not writable.
+
+    Quietly moving to some other directory is not allowed: the portable
+    data folder would then silently stop being portable, and on another
+    machine the data would not travel with it.
+    """
+    try:
+        found, _origin = resolve_data_dir()
+    except DataDirError as exc:
+        found, _origin = None, str(exc)
+    if found is not None:
+        return found
+
+    QMessageBox.information(
+        parent, tr("app.data_dir.title"), tr("app.data_dir.text")
+    )
+    chosen = QFileDialog.getExistingDirectory(parent, tr("app.data_dir.pick"))
+    target = Path(chosen) if chosen else Path.home() / "ContainerHelper"
+    target.mkdir(parents=True, exist_ok=True)
+    remember_data_dir(target)
+    return target
+
+
+def autostart_command(data_dir: Path) -> str:
+    """What the Run key holds to start this copy on this data folder,
+    hidden in the tray.
+
+    The data folder goes in whole: a folder chosen by hand lives outside the
+    portable one. From the sources the package is put on the path by the
+    command itself — Windows runs the key from no particular folder — and
+    pythonw.exe keeps a console from standing open all day.
+    """
+    # Absolute, not resolved: resolving turns a mapped drive into its UNC
+    # path, which the network-drive refusal of the collection cannot see.
+    tail = [TRAY_ARGUMENT, DATA_ARGUMENT, os.path.abspath(data_dir)]
+    if getattr(sys, "frozen", False):
+        return subprocess.list2cmdline([sys.executable, *tail])
+    windowless = Path(sys.executable).with_name("pythonw.exe")
+    interpreter = str(windowless) if windowless.exists() else sys.executable
+    bootstrap = (
+        f"import runpy,sys;sys.path.insert(0,{str(program_dir())!r});"
+        "runpy.run_module('containerhelper',run_name='__main__')"
+    )
+    return subprocess.list2cmdline([interpreter, "-c", bootstrap, *tail])
+
+
+def open_window(
+    data_dir: Path,
+    argv: list[str],
+    inform=lambda title, text: QMessageBox.information(None, title, text),
+) -> MainWindow | None:
+    """The window for the data folder, or None: another copy holds it.
+
+    A second copy would write over the first one's records, and both would
+    take up the same collection job at their start. So the second one asks
+    the first to show its window and ends; started hidden (with Windows), it
+    asks nothing. Taking up the jobs is scheduled here, after the claim, so
+    that only the copy that holds the folder does it.
+    """
+    instance = SingleInstance(data_dir)
+    if not instance.claim():
+        if TRAY_ARGUMENT not in argv and not tell_first(data_dir):
+            inform(tr("app.instance.title"), tr("app.instance.text", path=data_dir))
+        return None
+    window = MainWindow(data_dir)
+    window.instance = instance
+    instance.setParent(window)
+    instance.activated.connect(window.bring_up)
+    window.quitRequested.connect(instance.release)
+    # After the window is painted: following a live collection opens a modal
+    # dialog.
+    QTimer.singleShot(0, window.resume_jobs)
+    return window
 
 
 def main() -> int:
     app = QApplication(sys.argv)
+    # The window ends the program itself (quitRequested): closing it may
+    # only hide it to the tray.
+    app.setQuitOnLastWindowClosed(False)
     # Qt's catalog before the first dialog: the data-folder question may come
     # before the window knows its stored language.
     load_language(current())
-    window = MainWindow()
+    argv = sys.argv[1:]
+    window = open_window(find_data_dir(), argv)
+    if window is None:
+        return 0
     crash = start_journal(window)
-    window.show()
-    # After the window is painted: following a live collection opens a modal
-    # dialog.
-    QTimer.singleShot(0, window.resume_jobs)
+    # The claim came before the log existed: said now.
+    if window.instance.unguarded:
+        journal.note(window.instance.unguarded)
+    window.quitRequested.connect(app.quit)
+    # Ended by the sign-out, a program in the tray never closes its window.
+    app.aboutToQuit.connect(window._store_preferences)
+    tray = window.tray_available()
+    if tray:
+        window.tray.show()
+    if not (tray and TRAY_ARGUMENT in argv):
+        window.show()
     window.check_updates_if_due()
     code = app.exec()
     journal.note("exit")

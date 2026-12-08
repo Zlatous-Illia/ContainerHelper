@@ -380,7 +380,7 @@ class RunTests(DialogFixture):
         dialog = self.running_dialog()
         self.worker.gate = threading.Event()
         dialog._start()
-        dialog._stop()
+        dialog.stop()
         self.assertTrue(self.job(dialog).cancel_requested())
         self.assertFalse(dialog.stop_button.isEnabled())
         self.worker.gate.set()
@@ -806,9 +806,15 @@ class ResumeTests(unittest.TestCase):
         self.told = []
         self.window.inform = lambda title, text: self.told.append(text)
         self.shown = []
-        self.window.show_collect_dialog = self.shown.append
+        self.window.show_collect_dialog = self.show
         self.errors = []
         self.window.records_tab.report_error = lambda *args: self.errors.append(args)
+
+    def show(self, dialog):
+        # A dialog still following its job at the window's close asks what
+        # to do with it; the test's close leaves the job be.
+        dialog.ask_close = lambda: CLOSE_BACKGROUND
+        self.shown.append(dialog)
 
     def plan(self, job_id="20261208-120000-abcd1234"):
         return sample_plan(

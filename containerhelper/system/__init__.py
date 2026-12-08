@@ -2,7 +2,8 @@
 
 Everything the program asks of the OS by hand — a volume's cluster size and
 filesystem, the mounted drives, an exe's version and who signed it,
-administrator rights, an elevated launch, a mapped network drive, the UI language, showing a file in
+administrator rights, an elevated launch, a mapped network drive, starting
+with Windows, the UI language, showing a file in
 Explorer — lives here
 and only here. The modules above call these functions and never `ctypes`
 themselves; that is what lets
@@ -30,6 +31,7 @@ IS_WINDOWS = sys.platform == "win32"
 
 if IS_WINDOWS:
     from .windows import (
+        autostart_command,
         cluster_size,
         file_signer,
         file_version,
@@ -43,11 +45,13 @@ if IS_WINDOWS:
         release_file,
         reveal,
         root_path,
+        set_autostart,
         ui_locale,
         volume_filesystem,
     )
 else:
     from .posix import (
+        autostart_command,
         cluster_size,
         file_signer,
         file_version,
@@ -61,12 +65,14 @@ else:
         release_file,
         reveal,
         root_path,
+        set_autostart,
         ui_locale,
         volume_filesystem,
     )
 
 __all__ = [
     "IS_WINDOWS",
+    "autostart_command",
     "cluster_size",
     "file_signer",
     "file_version",
@@ -80,6 +86,7 @@ __all__ = [
     "release_file",
     "reveal",
     "root_path",
+    "set_autostart",
     "ui_locale",
     "volume_filesystem",
 ]

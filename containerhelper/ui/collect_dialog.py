@@ -127,6 +127,12 @@ CLOCK_INTERVAL = 250
 #: What the person chose on closing the window mid-collection.
 CLOSE_STOP = "stop"
 CLOSE_BACKGROUND = "background"
+#: What "in the background" means, by whether the dialog stays following the
+#: job from the tray.
+CLOSE_TEXT = {
+    False: "collect.dialog.close.confirm",
+    True: "collect.dialog.close.confirm.tray",
+}
 
 ModelProvider = Callable[[], "tuple[MetadataModel, CopySlackModel]"]
 SafetyProvider = Callable[[], SafetyModel]
@@ -149,6 +155,10 @@ class CollectDialog(QDialog):
     #: collection runs for hours, and a crash halfway must not cost everything
     #: already measured.
     pointMeasured = Signal(object)
+    #: The followed run has ended: whether it was cut short, and the log's
+    #: line about it. The window tells it from the tray when the dialog is
+    #: not on screen.
+    runEnded = Signal(bool, str)
 
     def __init__(
         self,
@@ -264,6 +274,10 @@ class CollectDialog(QDialog):
         self.report_error = self._show_error
         self.confirm = self._ask_confirmation
         self.ask_close = self._ask_close
+        #: Whether "in the background" keeps this dialog following the job,
+        #: hidden: the window says yes while it lives in the tray. Otherwise
+        #: the dialog lets the job go, and the next start carries it.
+        self.keep_in_background: Callable[[], bool] = lambda: False
         self.ask_directory = self._ask_directory
         self.find_install = find_install
         self.is_admin = system.is_admin
@@ -551,7 +565,7 @@ class CollectDialog(QDialog):
 
         self.stop_button = QPushButton()
         self.stop_button.setEnabled(False)
-        self.stop_button.clicked.connect(self._stop)
+        self.stop_button.clicked.connect(self.stop)
         row.addWidget(self.stop_button)
 
         row.addStretch(1)
@@ -1036,7 +1050,7 @@ class CollectDialog(QDialog):
         self.workdir_button.setEnabled(not running)
         self.scope_group.setEnabled(not running)
 
-    def _stop(self) -> bool:
+    def stop(self) -> bool:
         """Ask the worker to stop: the `cancel` file.
 
         It is looked for between steps and inside the writing of a file set;
@@ -1342,7 +1356,7 @@ class CollectDialog(QDialog):
         self._set_running(False)
         self._phase = self._detail = ""
         self.progress_label.setText("")
-        self._say(
+        ended = (
             tr(
                 "collect.dialog.log.done",
                 measured=self._measured,
@@ -1352,6 +1366,7 @@ class CollectDialog(QDialog):
             if not reason
             else tr("collect.dialog.log.interrupted", reason=reason)
         )
+        self._say(ended)
         if self._skipped:
             self._say(tr("collect.dialog.log.skipped_later"))
         self._say(
@@ -1359,6 +1374,10 @@ class CollectDialog(QDialog):
             if self._measured
             else tr("collect.dialog.log.nothing")
         )
+        # Before the dialog closes itself: the window tells the end from the
+        # tray only when the dialog is not on screen, and a Stop the person
+        # waits for in front of it needs no message.
+        self.runEnded.emit(bool(reason), ended)
         if self._closing:
             super().reject()
 
@@ -1380,24 +1399,27 @@ class CollectDialog(QDialog):
         Stop: the worker is asked to stop, and the window closes when it has
         — cutting VeraCrypt off halfway would leave a mounted volume and a
         terabyte file. In the background: the window closes now and the
-        worker goes on; what it measures is carried into the store at the
-        window's next start. Or the window stays.
+        worker goes on. With the tray the dialog only hides and goes on
+        following the job, measurements arriving as they come; without it,
+        what the worker measures is carried into the store at the window's
+        next start. Or the window stays.
         """
         if self.running():
             # Asked again after Stop too: a full format can take minutes,
             # and leaving it to the background must stay possible.
             choice = self.ask_close()
             if choice == CLOSE_STOP:
-                if self._closing or self._stop():
+                if self._closing or self.stop():
                     self._closing = True
                     self.close_button.setEnabled(False)
             elif choice == CLOSE_BACKGROUND:
-                self._leave()
+                if not self.keep_in_background():
+                    self.let_go()
                 super().reject()
             return
         super().reject()
 
-    def _leave(self) -> None:
+    def let_go(self) -> None:
         """Stop following the job and let the worker run on alone."""
         self._clock.stop()
         job, self._job = self._job, None
@@ -1431,7 +1453,7 @@ class CollectDialog(QDialog):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Question)
         box.setWindowTitle(tr("collect.dialog.close.confirm.title"))
-        box.setText(tr("collect.dialog.close.confirm"))
+        box.setText(tr(CLOSE_TEXT[self.keep_in_background()]))
         # Our own captions with roles, not standard buttons: see CLAUDE.md on
         # button boxes and a language switch.
         stop = box.addButton(tr("collect.dialog.close.stop"), QMessageBox.AcceptRole)
