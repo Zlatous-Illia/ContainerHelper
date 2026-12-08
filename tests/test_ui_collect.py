@@ -311,7 +311,8 @@ class RunTests(DialogFixture):
         self.assertEqual(plan.workdir, self.folder.resolve())
         self.assertEqual(plan.veracrypt_dir, self.veracrypt_dir.resolve())
         self.assertEqual(plan.language, "ru")
-        self.assertTrue(plan.directory.is_relative_to(self.folder / "data" / "jobs"))
+        self.assertTrue(
+            plan.directory.is_relative_to((self.folder / "data" / "jobs").resolve()))
 
     def test_the_rights_of_the_window_choose_the_launch(self):
         """With rights already, no UAC prompt: the worker is a plain child."""
