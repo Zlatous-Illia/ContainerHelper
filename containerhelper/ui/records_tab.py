@@ -451,6 +451,8 @@ class RecordsTab(QWidget):
             )
             self.store = Store(path=Path(path), unreadable=str(exc))
             self.refresh()
+            # Else the calculation keeps the models of the store it left.
+            self.recordsChanged.emit()
             return False
         if self.store.migrated:
             # The measurements came from the old single-file store. They must
@@ -482,12 +484,16 @@ class RecordsTab(QWidget):
         self._save()
 
     def _save(self) -> None:
+        # A refused save keeps the edit in memory, and memory is what the
+        # table and the calculation show: hidden, the edit would look lost
+        # while it is still there. A folder made writable again saves it
+        # with the next edit; an unreadable store never does — opening the
+        # file again replaces the memory, and the refusal says so.
         try:
             self.store.save()
         except StoreError as exc:
             journal.note(f"{self.store.path.name}: not saved: {exc}")
             self.report_error(tr("records.save_failed"), str(exc))
-            return
         self.refresh()
         self.recordsChanged.emit()
 

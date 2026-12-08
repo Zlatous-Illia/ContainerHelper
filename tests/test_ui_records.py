@@ -140,6 +140,32 @@ class RecordsTabTests(unittest.TestCase):
         self.assertEqual(len(reread.records), 1)
         self.assertEqual(len(reread.calibration), 1)
 
+    def test_a_failed_open_still_tells_the_calculation(self):
+        """Else the calculation keeps the models of the store it left."""
+        broken = Path(self._dir.name) / "broken.json"
+        broken.write_text("[]", encoding="utf-8")
+        told = []
+        self.tab.recordsChanged.connect(lambda: told.append(True))
+        self.assertFalse(self.tab.load_from(broken))
+        self.assertEqual(told, [True])
+        self.assertTrue(self.tab.store.unreadable)
+
+    def test_a_refused_save_still_shows_the_edit(self):
+        """The edit stays in memory; hidden, it would look lost."""
+        broken = Path(self._dir.name) / "broken.json"
+        broken.write_text("{oops", encoding="utf-8")
+        self.tab.load_from(broken)
+        told = []
+        self.tab.recordsChanged.connect(lambda: told.append(True))
+
+        self.tab.store.records.append(reference.CACHE_1)
+        self.tab.save_store()
+        self.assertEqual(broken.read_text(encoding="utf-8"), "{oops")
+        self.assertEqual(self.tab.table.rowCount(), 1)
+        self.assertEqual(told, [True])
+        # One for the open, one for the save: the signal brings no more.
+        self.assertEqual(len(self.errors), 2)
+
     def test_an_unknown_schema_names_its_file(self):
         """There are two files, and either may carry the alien schema."""
         alien = Path(self._dir.name) / "Calibration.json"

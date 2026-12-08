@@ -20,6 +20,7 @@
   "records.error.corrupt": "Die Datei {path} ist beschädigt und lässt sich nicht als JSON lesen: {error}. Sicherungskopie: {backup}",
   "records.error.read": "{path} konnte nicht gelesen werden: {error}",
   "records.error.schema": "{path}: Schemaversion {version} wird nicht unterstützt; erwartet wird eine von: {supported}.",
+  "records.error.shape": "{path} lässt sich als JSON lesen, enthält aber keine Daten dieses Programms ({error}). Sicherungskopie: {backup}",
   "records.error.unreadable": "Nichts wurde gespeichert: Beim Öffnen von {path} konnten die Daten nicht gelesen werden, und Speichern würde jetzt leere Listen über die Einträge und die Messungen daneben schreiben. Machen Sie die Datei wieder lesbar — reparieren, ersetzen oder freigeben — und öffnen Sie {path} erneut. Grund: {error}",
   "records.error.write": "{path} konnte nicht geschrieben werden: {error}",
   "records.factory_point.id": "Werk {mib} MiB",

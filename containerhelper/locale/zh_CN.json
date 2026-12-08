@@ -21,6 +21,7 @@
   "records.error.corrupt": "文件 {path} 已损坏，无法按 JSON 读取：{error}。备份：{backup}",
   "records.error.read": "无法读取 {path}：{error}",
   "records.error.schema": "{path}：不支持架构版本 {version}；应为以下之一：{supported}。",
+  "records.error.shape": "{path} 可以作为 JSON 读取，但不是本程序的数据（{error}）。备份副本：{backup}",
   "records.error.unreadable": "未保存任何内容：打开 {path} 时数据无法读取，现在保存会用空列表覆盖记录及其旁边的测量。请让文件重新可读（修复、替换或解除占用），然后重新打开 {path}。无法读取的原因：{error}",
   "records.error.write": "无法写入 {path}：{error}",
   "records.factory_point.id": "出厂 {mib} MiB",

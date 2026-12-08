@@ -984,7 +984,9 @@ def _read_json(path: Path) -> dict[str, Any]:
         return {}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    # UnicodeDecodeError: a file saved in another code page. RecursionError:
+    # nesting deeper than the parser goes. Both are damage, not a crash.
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
         raise StoreError(
             tr(
                 "records.error.corrupt",
@@ -996,6 +998,8 @@ def _read_json(path: Path) -> dict[str, Any]:
     except OSError as exc:
         raise StoreError(tr("records.error.read", path=path, error=exc)) from exc
 
+    if not isinstance(raw, dict):
+        raise _shape_error(path, TypeError(f"top level is {type(raw).__name__}"))
     version = raw.get("schema")
     if version not in SUPPORTED_SCHEMAS:
         supported = ", ".join(str(item) for item in SUPPORTED_SCHEMAS)
@@ -1008,6 +1012,30 @@ def _read_json(path: Path) -> dict[str, Any]:
             )
         )
     return raw
+
+
+def _shape_error(path: Path, exc: Exception) -> StoreError:
+    """JSON that parsed but is not our data: a list on top, a record
+    without a field, a number where a list should be."""
+    return StoreError(
+        tr(
+            "records.error.shape",
+            path=path,
+            error=f"{type(exc).__name__}: {exc}",
+            backup=path.with_suffix(path.suffix + ".bak"),
+        )
+    )
+
+
+def _records_in(path: Path, raw: dict[str, Any], key: str) -> list[Record]:
+    """The records under `key`; a malformed one is a StoreError naming the
+    file, not a crash at startup past `Store.unreadable`."""
+    try:
+        return [Record.from_json(item) for item in raw.get(key, [])]
+    # OverflowError: JSON reads 1e999 and Infinity as float infinity, and
+    # int() of it is no ValueError.
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise _shape_error(path, exc) from exc
 
 
 def _record_label(data: dict[str, Any]) -> str:
@@ -1156,20 +1184,17 @@ class Store:
 
         raw = _read_json(path)
         version = int(raw.get("schema", SCHEMA_VERSION))
-        records = [Record.from_json(item) for item in raw.get("records", [])]
+        records = _records_in(path, raw, "records")
 
         # Measurements from the old single-file store. Before schema four they
         # were mixed in with the records, in schema four they had their own
         # key in the same file. The numbers do not change, only the place does.
-        legacy = [Record.from_json(item) for item in raw.get("calibration", [])]
+        legacy = _records_in(path, raw, "calibration")
         if version < 4:
             legacy.extend(record for record in records if record.is_calibration_point)
             records = [record for record in records if not record.is_calibration_point]
 
-        points = [
-            Record.from_json(item)
-            for item in _read_json(points_path).get("calibration", [])
-        ]
+        points = _records_in(points_path, _read_json(points_path), "calibration")
         # The own measurements file outranks the arrived one: if the user has
         # already taken a point on this volume, the old copy from the records
         # file does not supersede it.

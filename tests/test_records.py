@@ -251,6 +251,39 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(StoreError):
             Store.load(self.path)
 
+    def test_json_of_the_wrong_shape_raises_naming_the_file(self):
+        """Not AttributeError at startup: that went past Store.unreadable."""
+        calibration = calibration_file_for(self.path)
+        cases = {
+            "a list on top": (self.path, "[]"),
+            "a record without its size": (
+                self.path, '{"schema": 7, "records": [{"id": "x"}]}'
+            ),
+            "a number for the list": (self.path, '{"schema": 7, "records": 5}'),
+            "a word for a size": (
+                self.path, '{"schema": 7, "records": [{"container_mib": "big"}]}'
+            ),
+            "an infinite size": (
+                self.path, '{"schema": 7, "records": [{"container_mib": 1e999}]}'
+            ),
+            "a damaged measurements file": (
+                calibration, '{"schema": 7, "calibration": ["x"]}'
+            ),
+        }
+        for name, (path, text) in cases.items():
+            with self.subTest(name):
+                self.path.unlink(missing_ok=True)
+                calibration.unlink(missing_ok=True)
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaises(StoreError) as caught:
+                    Store.load(self.path)
+                self.assertIn(str(path), str(caught.exception))
+
+    def test_another_code_page_is_damage_not_a_crash(self):
+        self.path.write_bytes('{"schema": 7, "records": [{"note": "заметка"}]}'.encode("cp1251"))
+        with self.assertRaises(StoreError):
+            Store.load(self.path)
+
     def test_an_unreadable_store_refuses_to_save(self):
         """Saving it would write empty lists over both files and the .bak."""
         Store(path=self.path, records=[reference.CACHE_1]).save()

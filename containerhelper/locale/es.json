@@ -20,6 +20,7 @@
   "records.error.corrupt": "El archivo {path} está dañado y no se lee como JSON: {error}. Copia de seguridad: {backup}",
   "records.error.read": "No se pudo leer {path}: {error}",
   "records.error.schema": "{path}: La versión de esquema {version} no es compatible; se esperaba una de: {supported}.",
+  "records.error.shape": "{path} se lee como JSON, pero no son datos de este programa ({error}). Copia de seguridad: {backup}",
   "records.error.unreadable": "No se guardó nada: al abrir {path} no se pudieron leer los datos, y guardar ahora escribiría listas vacías sobre los registros y las mediciones junto a ellos. Haga que el archivo vuelva a ser legible (repárelo, reemplácelo o desbloquéelo) y vuelva a abrir {path}. Motivo: {error}",
   "records.error.write": "No se pudo escribir {path}: {error}",
   "records.factory_point.id": "De fábrica {mib} MiB",

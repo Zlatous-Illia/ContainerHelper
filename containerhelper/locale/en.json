@@ -20,6 +20,7 @@
   "records.error.corrupt": "The file {path} is damaged and does not read as JSON: {error}. Backup copy: {backup}",
   "records.error.read": "Could not read {path}: {error}",
   "records.error.schema": "{path}: Schema version {version} is not supported; expected one of: {supported}.",
+  "records.error.shape": "{path} reads as JSON, but not as this program's data ({error}). Backup copy: {backup}",
   "records.error.unreadable": "Nothing was saved: the data could not be read when {path} was opened, and saving now would write empty lists over the records and the measurements next to them. Make the file readable again — repair, replace or unlock it — and open {path} again. Why it could not be read: {error}",
   "records.error.write": "Could not write {path}: {error}",
   "records.factory_point.id": "Factory {mib} MiB",

@@ -20,6 +20,7 @@
   "records.error.corrupt": "Le fichier {path} est endommagé et ne se lit pas comme du JSON : {error}. Copie de sauvegarde : {backup}",
   "records.error.read": "Impossible de lire {path} : {error}",
   "records.error.schema": "{path} : La version de schéma {version} n'est pas prise en charge ; attendue l'une de : {supported}.",
+  "records.error.shape": "{path} se lit comme du JSON, mais ce ne sont pas des données de ce programme ({error}). Copie de sauvegarde : {backup}",
   "records.error.unreadable": "Rien n'a été enregistré : à l'ouverture de {path}, les données n'ont pas pu être lues, et enregistrer maintenant écrirait des listes vides par-dessus les enregistrements et les mesures voisines. Rendez le fichier de nouveau lisible (réparez-le, remplacez-le ou déverrouillez-le) et rouvrez {path}. Raison : {error}",
   "records.error.write": "Impossible d'écrire {path} : {error}",
   "records.factory_point.id": "Usine {mib} MiB",

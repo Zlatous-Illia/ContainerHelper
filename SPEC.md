@@ -2668,9 +2668,17 @@ and whether a chart has enough width in the grid on a real screen.
   the last good copy. An edit made meanwhile stays in memory, as with a
   folder that cannot be written. Automatic collection does not start on such
   a store: hours of measurements would be refused at every save and lost
-  when the file is opened again.
+  when the file is opened again. A file that parses as JSON but is not our
+  data — a list on top, a record without a field — counts as damaged too,
+  with its own message naming the file; before, it crashed the start past
+  this guard. A failed open still tells the calculation, which would
+  otherwise keep the models of the store it left.
 - No write permission for the JSON — a message with the path; the data stays in
-  memory.
+  memory. The table and the calculation show what is in memory, the refused
+  edit included: hidden, it would look lost while it is still there. Once
+  the folder can be written, the next save takes it along. On an unreadable
+  store it is never saved: opening the file again replaces the memory, and
+  the refusal says "Nothing was saved".
 - VeraCrypt not found — say where we looked and ask for the folder; collection
   does not start until the folder is given.
 - A collection step failed — write the reason to the log and move on: one failed

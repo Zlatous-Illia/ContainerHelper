@@ -20,6 +20,7 @@
   "records.error.corrupt": "Файл {path} повреждён и не читается как JSON: {error}. Резервная копия: {backup}",
   "records.error.read": "Не удалось прочитать {path}: {error}",
   "records.error.schema": "{path}: Версия схемы {version} не поддерживается, ожидается одна из: {supported}.",
+  "records.error.shape": "{path} читается как JSON, но это не данные программы ({error}). Резервная копия: {backup}",
   "records.error.unreadable": "Ничего не сохранено: при открытии {path} данные не прочитались, и сохранение сейчас записало бы пустые списки поверх записей и замеров рядом с ними. Сделайте файл снова читаемым — исправьте, замените или освободите его — и откройте {path} снова. Почему не прочитались: {error}",
   "records.error.write": "Не удалось записать {path}: {error}",
   "records.factory_point.id": "Заводская {mib} MiB",
