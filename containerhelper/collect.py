@@ -26,9 +26,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Sequence
 
+from . import journal
 from .fileset import PAYLOAD_DIR, FileSet, generate
 from .formatting import UNIT_AUTO, fmt_both, fmt_with_unit, size_label
-from .i18n import tr
+from .i18n import Message, message, text_of, tr
 from .model import (
     DEFAULT_CLUSTER_BYTES,
     DEFAULT_SAFETY_BYTES,
@@ -117,6 +118,8 @@ INITIAL_RATE_BYTES = 96 * MIB
 
 class OutOfSpace(OSError):
     """Disk space ran out or is running out. A subclass of OSError on purpose.
+
+    It carries a Message, as `VeraCryptError` does, and not the text.
 
     The step catches `OSError` anyway — disk failures arrive as exactly that —
     and giving a lack of space a separate branch would mean diverging from how
@@ -322,7 +325,10 @@ class Measurement:
 class StepResult:
     step: Step
     measurement: Measurement | None = None
-    error: str = ""
+    #: Why the step gave no measurement, or what the self-check refused: a
+    #: Message for our own words, the text itself for an OS error. Empty —
+    #: no error.
+    error: Message | str = ""
     #: No going further: the self-check failed or its verdict did not agree.
     fatal: bool = False
     #: The step was not run: there was not enough disk space. Not a failure —
@@ -572,15 +578,15 @@ def total_bytes(
     return sum(weight_bytes(step, ntfs, cluster_bytes) for step in steps)
 
 
-def self_check_verdict(fast: Measurement, slow: Measurement) -> str:
-    """Empty means equivalence is confirmed.
+def self_check_verdict(fast: Measurement, slow: Measurement) -> Message | None:
+    """None means equivalence is confirmed.
 
-    Otherwise the text explaining the refusal.
+    Otherwise the message explaining the refusal.
     """
     difference = abs(fast.metadata_bytes - slow.metadata_bytes)
     if difference <= SELF_CHECK_TOLERANCE:
-        return ""
-    return tr(
+        return None
+    return message(
         "collect.self_check.mismatch",
         fast=fast.metadata_bytes,
         slow=slow.metadata_bytes,
@@ -663,9 +669,9 @@ def _measure_slack(
     # halfway.
     if payload.alloc_bytes >= empty.empty_free_bytes:
         raise VeraCryptError(
-            tr(
+            message(
                 "collect.error.set_too_big",
-                fileset=tr(fileset.title),
+                fileset=message(fileset.title),
                 alloc=fmt_both(payload.alloc_bytes),
                 cluster=cluster,
                 free=fmt_both(empty.empty_free_bytes),
@@ -702,10 +708,10 @@ def _measure_slack(
     scan = scan_paths([root], cluster)
     if scan.file_count != payload.file_count:
         raise VeraCryptError(
-            tr(
+            message(
                 "collect.error.file_count",
                 found=scan.file_count,
-                fileset=tr(fileset.title),
+                fileset=message(fileset.title),
                 expected=payload.file_count,
             )
         )
@@ -729,6 +735,36 @@ def _measure_slack(
 
 
 # --- the whole collection --------------------------------------------------
+
+
+def describe_step(step: Step) -> str:
+    """A step in a log line: the size, what goes on the volume, how made."""
+    what = f"file set {step.key}" if step.fileset is not None else "empty"
+    how = "dynamic, quick" if step.dynamic and step.quick else "normal, full"
+    check = ", self-check" if step.self_check else ""
+    return f"{step.container_mib} MiB {what} ({how}{check})"
+
+
+def describe_result(result: StepResult) -> str:
+    """The outcome in a log line: the numbers measured, or why not."""
+    if result.skipped:
+        return f"skipped, {result.error}"
+    parts = []
+    measurement = result.measurement
+    if measurement is not None:
+        parts.append(
+            f"mounted {measurement.mounted_bytes} B, empty free"
+            f" {measurement.empty_free_bytes} B, cluster {measurement.cluster_bytes} B,"
+            f" {measurement.filesystem or '?'}"
+        )
+        if measurement.left_bytes is not None:
+            parts.append(
+                f"{measurement.file_count} files, {measurement.file_alloc_bytes} B"
+                f" allocated, left {measurement.left_bytes} B"
+            )
+    if result.error:
+        parts.append(("fatal: " if result.fatal else "failed: ") + str(result.error))
+    return "; ".join(parts) or "nothing measured"
 
 
 def free_space(workdir: str | Path) -> int:
@@ -762,6 +798,8 @@ class Collector:
     #: Interrupt the current step. Returning True means stop. Asked while the
     #: file set is being written: four gigabytes take minutes to write.
     should_stop: Callable[[], bool] | None = None
+    #: Where the steps and their outcome are told, a line each.
+    log: Callable[[str], None] = staticmethod(journal.note)
     #: What the self-check gave. Accumulates up to a pair, then the verdict is
     #: made.
     _checks: list[Measurement] = field(default_factory=list, init=False)
@@ -777,6 +815,7 @@ class Collector:
         for path in orphans(self.workdir):
             if remove_container(path):
                 removed.append(path)
+                self.log(f"removed orphaned container {path}")
         return removed
 
     def required(self, step: Step) -> int:
@@ -795,16 +834,22 @@ class Collector:
             raise Stopped()
         if self.free_bytes() < SPACE_FLOOR_BYTES:
             raise OutOfSpace(
-                tr("collect.error.disk_floor", floor=fmt_both(SPACE_FLOOR_BYTES))
+                message("collect.error.disk_floor", floor=fmt_both(SPACE_FLOOR_BYTES))
             )
 
     def run_step(self, step: Step) -> StepResult:
+        self.log(f"step {describe_step(step)} in {self.workdir}")
+        result = self._run_step(step)
+        self.log(f"step {describe_step(step)}: {describe_result(result)}")
+        return result
+
+    def _run_step(self, step: Step) -> StepResult:
         need = self.required(step)
         free = self.free_bytes()
         if free < need:
             return StepResult(
                 step,
-                error=tr(
+                error=message(
                     "collect.error.no_space", need=fmt_both(need), free=fmt_both(free)
                 ),
                 skipped=True,
@@ -819,14 +864,14 @@ class Collector:
         except Stopped:
             # Cancellation is not a step failure: there is simply no
             # measurement, and the container is already cleaned up in finally.
-            return StepResult(step, error=tr("collect.error.stopped"))
+            return StepResult(step, error=message("collect.error.stopped"))
         except (VeraCryptError, OSError) as exc:
             # OSError goes here too: the volume may vanish from under our feet
             # between mounting and reading, and that is a failure of the step,
             # not of the whole collection. A failed self-check stops
             # everything: without it there is no knowing whether dynamic
             # containers can be trusted on this machine.
-            return StepResult(step, error=str(exc), fatal=step.self_check)
+            return StepResult(step, error=text_of(exc), fatal=step.self_check)
 
         if not step.self_check:
             return StepResult(step, measurement)
@@ -835,4 +880,6 @@ class Collector:
         if len(self._checks) < 2:
             return StepResult(step, measurement)
         verdict = self_check_verdict(*self._checks[:2])
-        return StepResult(step, measurement, error=verdict, fatal=bool(verdict))
+        if verdict is None:
+            return StepResult(step, measurement)
+        return StepResult(step, measurement, error=verdict, fatal=True)

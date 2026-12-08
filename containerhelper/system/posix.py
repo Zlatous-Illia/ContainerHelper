@@ -42,6 +42,11 @@ def is_admin() -> bool:
     return False
 
 
+def file_signer(path: Path) -> str | None:
+    """None: there is no Authenticode here to ask, so nothing to check."""
+    return None
+
+
 def launch_elevated(executable: str, arguments: list[str], workdir: Path) -> bool:
     return False
 
@@ -62,3 +67,54 @@ def ui_locale() -> str | None:
 def no_window_options() -> dict[str, object]:
     """No console window pops up for a child process here."""
     return {}
+
+
+# --- a file held open as a sign of life ------------------------------------
+#
+# `flock` stands in for Windows' unshared open: the lock goes with the
+# process, however it ends.
+
+
+def hold_file(path: Path) -> int | None:
+    import fcntl
+    import os
+
+    try:
+        handle = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(handle)
+        return None
+    return handle
+
+
+def release_file(handle: int | None) -> None:
+    import os
+
+    if handle is not None:
+        try:
+            os.close(handle)
+        except OSError:
+            pass
+
+
+def is_held(path: Path) -> bool:
+    import fcntl
+    import os
+
+    try:
+        handle = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(handle)
+    return False

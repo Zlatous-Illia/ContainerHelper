@@ -35,8 +35,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
-from . import system
-from .i18n import tr, tr_n
+from . import journal, system
+from .i18n import Message, message, message_n, tr
 from .sizes import (
     cluster_size,
     mounted_drives,
@@ -143,7 +143,12 @@ LETTERS = tuple(reversed(string.ascii_uppercase[3:]))
 
 
 class VeraCryptError(Exception):
-    """The operation failed. The text is fit to show to the user."""
+    """The operation failed. `str()` is fit to show to the user.
+
+    It carries a Message, not the text: the collection worker hands the
+    error to a window that may speak another language by the time it shows
+    it.
+    """
 
 
 @dataclass(frozen=True)
@@ -226,6 +231,31 @@ def find_install(extra: Iterable[str | os.PathLike[str]] = ()) -> Install | None
         if found is not None:
             return found
     return None
+
+
+#: The name on the certificate VeraCrypt's exe files are signed with. Only a
+#: warning hangs on it, not a refusal: if IDRIX ever signs under another
+#: name, the person is asked once more per run until this is updated.
+SIGNER = "IDRIX SARL"
+
+
+def unsigned_files(
+    install: Install,
+    signer: Callable[[Path], "str | None"] = system.file_signer,
+) -> list[tuple[Path, str]]:
+    """The install's exe files not signed by IDRIX, with who did sign them
+    ("" — nobody Windows trusts).
+
+    Both files: the collection runs both with administrator rights. Empty
+    also where signatures cannot be checked at all (`None` from the system
+    layer): there is nothing to warn about there, only nothing known.
+    """
+    found = []
+    for path in (install.format_exe, install.mount_exe):
+        name = signer(path)
+        if name is not None and name != SIGNER:
+            found.append((path, name))
+    return found
 
 
 def missing_report(directory: str | os.PathLike[str]) -> str:
@@ -412,7 +442,7 @@ def run_command(command: Sequence[str], timeout: int) -> int:
         completed = subprocess.run(list(command), **options)  # type: ignore[arg-type]
     except subprocess.TimeoutExpired as exc:
         raise VeraCryptError(
-            tr(
+            message(
                 "veracrypt.run.timeout",
                 program=Path(command[0]).name,
                 timeout=timeout,
@@ -420,7 +450,7 @@ def run_command(command: Sequence[str], timeout: int) -> int:
         ) from exc
     except OSError as exc:
         raise VeraCryptError(
-            tr("veracrypt.run.failed", program=command[0], error=exc)
+            message("veracrypt.run.failed", program=str(command[0]), error=str(exc))
         ) from exc
     return completed.returncode
 
@@ -450,6 +480,22 @@ class VeraCrypt:
     #: Pause between polls. Replaced so that a test does not really sleep.
     pause: Callable[[float], None] = staticmethod(time.sleep)
     volumes: Volumes = field(default_factory=Volumes)
+    #: Where each command goes, the password masked, with its exit code.
+    log: Callable[[str], None] = staticmethod(journal.note)
+
+    def _run(self, command: Sequence[str], timeout: int) -> int:
+        """Run a command and log it. The code means nothing by itself — see
+        the module — but next to the facts it tells what VeraCrypt said."""
+        shown = subprocess.list2cmdline(
+            journal.redact_command([str(item) for item in command])
+        )
+        try:
+            code = self.run(command, timeout)
+        except VeraCryptError as exc:
+            self.log(f"run {shown} -> {exc}")
+            raise
+        self.log(f"run {shown} -> {code}")
+        return code
 
     # --- operations --------------------------------------------------------
 
@@ -460,7 +506,7 @@ class VeraCrypt:
         dynamic: bool = True,
         quick: bool = True,
     ) -> None:
-        code = self.run(
+        code = self._run(
             create_command(
                 self.install, path, size_bytes, self.password, dynamic, quick
             ),
@@ -469,11 +515,11 @@ class VeraCrypt:
         actual = path.stat().st_size if path.exists() else None
         if actual is None:
             raise VeraCryptError(
-                tr("veracrypt.create.missing", name=path.name, code=code)
+                message("veracrypt.create.missing", name=path.name, code=code)
             )
         if actual != size_bytes:
             raise VeraCryptError(
-                tr(
+                message(
                     "veracrypt.create.size",
                     name=path.name,
                     actual=actual,
@@ -482,13 +528,13 @@ class VeraCrypt:
             )
 
     def mount(self, path: Path, letter: str) -> None:
-        code = self.run(
+        code = self._run(
             mount_command(self.install, path, letter, self.password), MOUNT_TIMEOUT
         )
         self._await_letter(
             letter,
             present=True,
-            message=tr(
+            failure=message(
                 "veracrypt.mount.timeout",
                 letter=letter,
                 timeout=f"{LETTER_TIMEOUT:g}",
@@ -521,14 +567,16 @@ class VeraCrypt:
                 if self._letter_gone(letter, 0.0):
                     return
             last = attempt + 1 == UNMOUNT_ATTEMPTS
-            code = self.run(
+            code = self._run(
                 unmount_command(self.install, letter, force_last and last),
                 MOUNT_TIMEOUT,
             )
             if self._letter_gone(letter, UNMOUNT_GRACE):
                 return
         raise VeraCryptError(
-            tr_n("veracrypt.unmount.failed", UNMOUNT_ATTEMPTS, letter=letter, code=code)
+            message_n(
+                "veracrypt.unmount.failed", UNMOUNT_ATTEMPTS, letter=letter, code=code
+            )
         )
 
     def unmount_quietly(self, letter: str) -> bool:
@@ -554,19 +602,19 @@ class VeraCrypt:
         for letter in LETTERS:
             if f"{letter}:" not in taken:
                 return letter
-        raise VeraCryptError(tr("veracrypt.letters.none"))
+        raise VeraCryptError(message("veracrypt.letters.none"))
 
     def _taken(self) -> set[str]:
         return {item.upper().rstrip("\\/") for item in self.volumes.drives()}
 
-    def _await_letter(self, letter: str, present: bool, message: str) -> None:
+    def _await_letter(self, letter: str, present: bool, failure: Message) -> None:
         """Wait for the letter to appear or vanish. By polling, not by code."""
         waited = 0.0
         while True:
             if (f"{letter}:" in self._taken()) == present:
                 return
             if waited >= LETTER_TIMEOUT:
-                raise VeraCryptError(message)
+                raise VeraCryptError(failure)
             self.pause(POLL_SECONDS)
             waited += POLL_SECONDS
 

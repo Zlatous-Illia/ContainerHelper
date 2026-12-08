@@ -15,6 +15,7 @@ from containerhelper.model import VC_HEADERS_BYTES
 from containerhelper.veracrypt import (
     CALIBRATION_PASSWORD,
     LETTER_TIMEOUT,
+    SIGNER,
     UNMOUNT_ATTEMPTS,
     CONTAINER_PREFIX,
     FALLBACK_DIRS,
@@ -33,6 +34,7 @@ from containerhelper.veracrypt import (
     remove_container,
     standard_dirs,
     unmount_command,
+    unsigned_files,
     version_notice,
 )
 
@@ -245,6 +247,32 @@ class DiscoveryTests(unittest.TestCase):
     def test_a_complete_folder_has_nothing_to_report(self):
         make_install(self.folder, "VeraCrypt Format.exe", "VeraCrypt.exe")
         self.assertEqual(missing_report(self.folder), "")
+
+
+class SignerTests(unittest.TestCase):
+    """Both exe files run with rights, so both are asked about."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        folder = make_install(
+            Path(self._dir.name) / "VeraCrypt", "VeraCrypt Format.exe", "VeraCrypt.exe"
+        )
+        self.install = install_at(folder)
+
+    def test_idrix_on_both_is_nothing_to_tell(self):
+        self.assertEqual(unsigned_files(self.install, lambda path: SIGNER), [])
+
+    def test_each_stranger_is_named_with_its_signer(self):
+        signers = {"VeraCrypt Format.exe": "", "VeraCrypt.exe": "Someone"}
+        found = unsigned_files(self.install, lambda path: signers[path.name])
+        self.assertEqual(
+            [(path.name, name) for path, name in found],
+            [("VeraCrypt Format.exe", ""), ("VeraCrypt.exe", "Someone")],
+        )
+
+    def test_where_signatures_cannot_be_read_nothing_is_told(self):
+        self.assertEqual(unsigned_files(self.install, lambda path: None), [])
 
 
 class DefaultWiringTests(unittest.TestCase):

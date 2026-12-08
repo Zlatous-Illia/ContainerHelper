@@ -108,7 +108,7 @@ its English term.
 | mount; unmount | «смонтировать»; «размонтировать» | *Dismount* only when naming VeraCrypt's old `/dismount` switch. |
 | cleanup | «уборка» | |
 | orphaned container | «осиротевший контейнер» | |
-| administrator rights; elevated restart | «права администратора»; «перезапуск от администратора» | |
+| administrator rights | «права администратора» | The collection worker has them; the window does not. |
 | system layer | «системный слой» | `containerhelper/system/`: every call into the OS by hand. |
 | portable data folder | «портативная папка», «папка данных» | |
 | working folder | «рабочая папка» | Where collection creates its containers. |
@@ -117,6 +117,9 @@ its English term.
 | exit code | «код возврата» | Means nothing under `/silent`. |
 | phase clock | «часы фазы» | |
 | cost of a file set | «цена набора» | |
+| collection worker | «исполнитель» | `jobs.py`: the program started with `--worker collect`, with rights, no window. |
+| job; job folder | «задание»; «папка задания» | One run of the worker; `data\jobs\<id>\`. |
+| event (of a job) | «событие» | A line of `events.jsonl`. |
 
 ## Charts
 

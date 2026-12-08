@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QSettings, qVersion
+from PySide6.QtCore import QByteArray, QEvent, QSettings, QTimer, qVersion
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -24,10 +24,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __version__, charts, updates
+from .. import __version__, charts, jobs, journal, updates
 from ..fileset import FILE_SETS
 from ..formatting import DEFAULT_UNIT, UNITS, unit_by_key
-from ..i18n import LANGUAGES, REFERENCE, catalog, current, meta, tr
+from ..i18n import LANGUAGES, REFERENCE, catalog, current, meta, tr, tr_n
 from ..model import CopySlackModel, MetadataModel, SafetyModel
 from ..paths import (
     DataDirError,
@@ -53,6 +53,7 @@ from .language import APPLIED, apply_language, load_language, repeated_change
 from .path_picker import PickerState
 from .model_tab import ModelTab
 from .records_tab import CHOOSE as RECORDS_CHOOSE, NEW as RECORDS_NEW, RecordsTab
+from .journal_dialog import JournalDialog, stored_keep_days
 from .update_check import UpdateCheck, UpdateDialog
 from .table import (
     TextComboBox,
@@ -170,6 +171,7 @@ VIEW_CHARTS = {
     CHART_FORECAST: Spec("action.chart.forecast"),
     CHART_CALC: Spec("action.chart.calc"),
 }
+JOURNAL = Spec("action.tools.journal")
 CHECK_UPDATES = Spec("action.help.updates")
 AUTO_UPDATES = Spec("action.help.updates.auto", "app.updates.auto.tip", checkable=True)
 ABOUT = Spec("action.help.about")
@@ -241,6 +243,8 @@ class MainWindow(QMainWindow):
         self.show_about_qt = lambda: QMessageBox.aboutQt(self)
         #: What a check from the menu found when there is nothing to offer.
         self.inform = lambda title, text: QMessageBox.information(self, title, text)
+        #: The collection dialog's showing: modal, so replaced in tests.
+        self.show_collect_dialog = lambda dialog: dialog.exec()
 
         self.update_check = UpdateCheck(__version__, self)
         self.update_check.finished.connect(self._on_update_checked)
@@ -533,9 +537,9 @@ class MainWindow(QMainWindow):
         """Build the automatic collection dialog and connect it to the store.
 
         The window creates the dialog, not the tab: collection needs both the
-        store to put measurements into and the data folder — it has to be
-        passed on to the program itself on an elevated restart, otherwise
-        portability ends.
+        store to put measurements into and the data folder — the worker is
+        told it in its plan, and writes its job's files and its log there,
+        otherwise portability ends.
         """
         dialog = CollectDialog(
             sizes=RECOMMENDED_MIB,
@@ -550,15 +554,80 @@ class MainWindow(QMainWindow):
             forbidden_sizes=RECOMMENDED_MIB,
         )
         dialog.pointMeasured.connect(self.records_tab.store_calibration_point)
-        dialog.relaunchRequested.connect(self.close)
         return dialog
 
     def _collect_points(self) -> None:
+        store = self.records_tab.store
+        if store.unreadable:
+            # Hours of measurements would pile up in memory, each refused at
+            # its save, and be lost when the file is opened again.
+            self.records_tab.report_error(
+                tr("records.open_failed"),
+                tr("collect.unreadable", path=store.path, error=store.unreadable),
+            )
+            return
         dialog = self.build_collect_dialog()
-        dialog.exec()
-        # A hidden child would still hear every language switch and read the
-        # disk for its scope.
-        dialog.deleteLater()
+        # A collection running without a window is followed, not refused: it
+        # may have been left in the background a minute ago.
+        live = jobs.live_jobs(self.data_dir)
+        for extra in live[1:]:
+            # Two at once is what the start refuses; if they run anyway, the
+            # others are carried at a start that finds them dead.
+            journal.note(f"collection job {extra.name} also runs, not followed")
+        try:
+            if live and not dialog.attach(live[0]):
+                self.records_tab.report_error(
+                    tr("collect.dialog.busy.title"), tr("collect.dialog.busy")
+                )
+                return
+            self.show_collect_dialog(dialog)
+        finally:
+            # A hidden child would still hear every language switch and read
+            # the disk for its scope.
+            dialog.deleteLater()
+
+    def resume_jobs(self) -> None:
+        """What collections did while no window was open, at the start.
+
+        A dead job's measurements not carried yet go into the store, and its
+        events are marked as carried. A carried job's folder goes once the
+        containers its worker left behind are gone — removed only while no
+        worker lives; the plan in the folder is the only record of where they
+        lie. A live job opens the collection dialog, following it. An
+        unreadable store takes nothing: the measurements would be refused at
+        the save, and the events wait for a start that can keep them.
+        """
+        found = jobs.survey(self.data_dir)
+        store = self.records_tab.store
+        carried = 0
+        finished = list(found.done)
+        if found.dead and store.unreadable:
+            journal.note(f"{len(found.dead)} collection jobs not carried: the store is unreadable")
+        else:
+            for files, plan in found.dead:
+                records = [
+                    measurement.as_record(plan.veracrypt_version)
+                    for measurement in jobs.measurements_of(files, plan)
+                ]
+                if records and not self.records_tab.store_calibration_points(records):
+                    # The folder is read-only or the disk full: the next job
+                    # would be refused the same way, and said so again.
+                    break
+                carried += len(records)
+                journal.note(f"job {plan.job_id}: {len(records)} measurements carried")
+                if files.archive():
+                    finished.append((files, plan))
+                else:
+                    files.mark_carried(len(files.read_events()))
+                    journal.note(f"job {plan.job_id}: events not marked as carried")
+        if not found.live:
+            for files, plan in finished:
+                if plan is None or jobs.remove_orphans(plan.workdir):
+                    files.discard()
+        if carried:
+            self.inform(tr("app.jobs.carried.title"), tr_n("app.jobs.carried", carried))
+        if found.live:
+            self._collect_points()
 
     def _remove_slack(self, record) -> None:
         """Remove a copy-slack measurement for good: disabling it is pointless.
@@ -653,6 +722,8 @@ class MainWindow(QMainWindow):
         tools_entries = [
             self.calibration_tab.commands[COLLECT.id],
             self.calibration_tab.commands[RESET_ALL.id],
+            SEPARATOR,
+            add(JOURNAL, self.show_journal),
         ]
         auto_updates = add(AUTO_UPDATES)
         auto_updates.toggled.connect(
@@ -678,6 +749,12 @@ class MainWindow(QMainWindow):
         self._menus["menu.view"].addSeparator()
         self._menus["menu.view"].addMenu(charts_menu)
         self._menus[CHARTS_MENU] = charts_menu
+
+    def build_journal_dialog(self) -> JournalDialog:
+        return JournalDialog(journal.logs_dir(self.data_dir), self.settings, self)
+
+    def show_journal(self) -> None:
+        self.build_journal_dialog().exec()
 
     def _on_tab(self, tab_id: str, action) -> None:
         """Show the tab, then do what its button does."""
@@ -983,6 +1060,39 @@ def main() -> int:
     # before the window knows its stored language.
     load_language(current())
     window = MainWindow()
+    crash = start_journal(window)
     window.show()
+    # After the window is painted: following a live collection opens a modal
+    # dialog.
+    QTimer.singleShot(0, window.resume_jobs)
     window.check_updates_if_due()
-    return app.exec()
+    code = app.exec()
+    journal.note("exit")
+    crash.stop()
+    return code
+
+
+#: How often an idle window checks whether a new day calls for a cleanup.
+JOURNAL_TICK_MS = 60 * 60 * 1000
+
+
+def start_journal(window: MainWindow) -> journal.CrashDump:
+    """The log of this process: lines, uncaught errors and a crash dump.
+
+    Here and not in the window: tests build windows by the hundred, and
+    each would write a log and take over `faulthandler`.
+    """
+    directory = journal.logs_dir(window.data_dir)
+    running = journal.Journal(directory, keep_days=stored_keep_days(window.settings))
+    journal.set_current(running)
+    journal.install_hooks()
+    crash = journal.CrashDump(directory)
+    crash.start()
+    running.write(f"start ContainerHelper {__version__}, data {window.data_dir}")
+    # The window may live in the tray for weeks: the cleanup cannot wait for
+    # the next line to be written.
+    timer = QTimer(window)
+    timer.setInterval(JOURNAL_TICK_MS)
+    timer.timeout.connect(running.tick)
+    timer.start()
+    return crash

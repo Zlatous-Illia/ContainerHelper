@@ -71,6 +71,11 @@ LEGEND_GAP = 16
 #: How much one wheel notch zooms.
 WHEEL_STEP = 0.82
 
+#: The share of the full view left around a point that «Show on chart» brings
+#: into focus. A quarter: the neighbours on each side stay in frame, so the
+#: point is seen among its own, not alone on an empty field.
+FOCUS_SHARE = 0.25
+
 #: Below this the rubber band counts as a slip, not a selection: otherwise any
 #: click on a point would also zoom into it all the way.
 DRAG_THRESHOLD = 8
@@ -106,6 +111,12 @@ MIN_HEIGHT = 220
 #: middle of a word. Three lines would already eat a noticeable part of the
 #: width.
 Y_CAPTION_LINES = 2
+
+
+def centred(span: Span, value: float) -> Span:
+    """`FOCUS_SHARE` of the span with `value` in the middle."""
+    share = span.share(value)
+    return span.scaled(FOCUS_SHARE, share).shifted(share - 0.5)
 
 
 class ChartView(QWidget):
@@ -155,6 +166,9 @@ class ChartView(QWidget):
         #: The X value that came from a neighbouring chart with a shared axis.
         #: Drawn as a single vertical line: there is no cursor of its own here.
         self._linked_x: float | None = None
+        #: Key of the point described in the line under the charts. Ringed
+        #: on screen, so the line and the point can be matched by eye.
+        self._marked: object = None
         #: How many points ended up out of frame after a data update. Zero
         #: means there is nothing to say.
         self._outside = 0
@@ -489,6 +503,62 @@ class ChartView(QWidget):
         self._x = span
         self.update()
 
+    def mark(self, key: object) -> None:
+        """Ring the point with this key; None takes the ring away."""
+        if self._marked != key:
+            self._marked = key
+            self.update()
+
+    def _find(self, key: object):
+        """The series and the point with this key, hidden series included."""
+        for item in self._chart.series if self._chart else ():
+            for point in item.points:
+                if point.key is not None and point.key == key:
+                    return item, point
+        return None
+
+    def focus_point(self, key: object, zoom: bool = True) -> bool:
+        """Ring the point, bring its series back and zoom in on it.
+
+        What «Show on chart» asks for: a point described in the line but out
+        of frame or in a hidden series is not shown at all. A zoom that
+        already holds the point stays — the person chose it. Otherwise the
+        point comes to the centre of a quarter of the full view. Without
+        `zoom` only the ring and the series: a neighbour on a shared X
+        axis takes its X from the chart that zoomed. False if the chart has
+        no such point.
+        """
+        found = self._find(key)
+        if found is None:
+            return False
+        item, point = found
+        self._hidden.discard(item.key)
+        self.mark(key)
+        self.update()
+        # Categories are not zoomed into: a quarter of three records is
+        # narrower than one bar, and a bar cut off from its zero lies about
+        # its length.
+        chart = self._chart
+        if not zoom or chart.layout == LAYOUT_STACK or chart.categories:
+            return True
+        frame = self.frame()
+        if frame is None:
+            return True
+        inside = (
+            0.0 <= frame.x.share(point.x) <= 1.0
+            and 0.0 <= frame.y.share(point.y) <= 1.0
+        )
+        if self.zoomed and inside:
+            return True
+        self._x = self._y = None
+        full = self.frame()
+        self._x = centred(full.x, point.x)
+        self._y = centred(full.y, point.y)
+        self._outside = 0
+        self.update()
+        self.rangeChanged.emit()
+        return True
+
     def series(self) -> tuple[Series, ...]:
         """Series, accounting for those switched off by a legend click."""
         if self._chart is None:
@@ -669,6 +739,7 @@ class ChartView(QWidget):
                 self._render_series(painter, item, frame)
         painter.restore()
         if live:
+            self._render_mark(painter, frame)
             self._render_crosshair(painter, chart, frame)
         self._render_legend(painter, chart, frame)
         self._render_outside(painter, frame)
@@ -968,6 +1039,27 @@ class ChartView(QWidget):
                 DOT_RADIUS + 3,
                 DOT_RADIUS + 3,
             )
+
+    def _render_mark(self, painter: QPainter, frame: Frame) -> None:
+        """A double ring around the described point. Screen only: in a file
+        it would single out one measurement for no reason the file shows."""
+        if self._marked is None:
+            return
+        for item in self.series():
+            if not item.visible:
+                continue
+            for point in item.points:
+                if point.key is None or point.key != self._marked:
+                    continue
+                spot = QPointF(frame.px(point.x), frame.py(point.y))
+                if not frame.contains(spot.x(), spot.y()):
+                    return
+                pen = QPen(self._ink())
+                pen.setWidthF(2.0)
+                painter.setPen(pen)
+                painter.setBrush(Qt.NoBrush)
+                painter.drawEllipse(spot, DOT_RADIUS + 5, DOT_RADIUS + 5)
+                return
 
     def _axis_plaque(
         self,

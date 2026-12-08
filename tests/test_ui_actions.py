@@ -9,7 +9,12 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt  # noqa: E402
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence  # noqa: E402
+from PySide6.QtGui import (  # noqa: E402
+    QAction,
+    QContextMenuEvent,
+    QGuiApplication,
+    QKeySequence,
+)
 from PySide6.QtWidgets import QApplication, QCheckBox, QWidget  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
@@ -18,7 +23,12 @@ from containerhelper import i18n  # noqa: E402
 from containerhelper.charts import point_key  # noqa: E402
 from containerhelper.model import MIB  # noqa: E402
 from containerhelper.records import Record, Store  # noqa: E402
-from containerhelper.ui import calc_tab, calibration_tab, records_tab  # noqa: E402
+from containerhelper.ui import (  # noqa: E402
+    actions,
+    calc_tab,
+    calibration_tab,
+    records_tab,
+)
 from containerhelper.ui.actions import (  # noqa: E402
     Actions,
     Spec,
@@ -441,6 +451,88 @@ class ShowOnChartTests(WindowFixture):
         window = self.window._charts[CHART_NTFS]
         self.assertTrue(window.isVisible())
         self.assertTrue(window.detail.text())
+
+    def test_a_bar_of_the_forecast_is_ringed_not_zoomed(self):
+        """A quarter of a few records is narrower than one bar, and a bar
+        cut off from its zero lies about its length."""
+        self.select_record(CHECKED)
+        self.window.records_tab.commands[records_tab.SHOW.id].trigger()
+        window = self.window._charts[CHART_FORECAST]
+        key = point_key(CHECKED)
+        views = [view for view in window.views if view._find(key)]
+        self.assertTrue(views)
+        for view in views:
+            self.assertEqual(view._marked, key)
+            self.assertFalse(view.zoomed)
+
+    def test_a_hidden_series_comes_back(self):
+        self.select_record(CHECKED)
+        self.window.records_tab.commands[records_tab.SHOW.id].trigger()
+        window = self.window._charts[CHART_FORECAST]
+        key = point_key(CHECKED)
+        view = next(view for view in window.views if view._find(key))
+        series, _point = view._find(key)
+        view.reset_zoom()
+        view.toggle_series(series.key)
+        self.assertIn(series.key, view._hidden)
+        self.assertTrue(window.select(key))
+        self.assertNotIn(series.key, view._hidden)
+
+    def test_the_ring_follows_a_click_and_leaves_with_the_point(self):
+        self.select_record(CHECKED)
+        self.window.records_tab.commands[records_tab.SHOW.id].trigger()
+        window = self.window._charts[CHART_FORECAST]
+        window._on_picked("elsewhere", "tip")
+        self.assertTrue(all(view._marked == "elsewhere" for view in window.views))
+        window._refresh_detail()
+        self.assertTrue(all(view._marked is None for view in window.views))
+
+
+class KeyboardMenuTests(WindowFixture):
+    """The Menu key and Shift+F10 give a position in the table's own
+    coordinates, the mouse in its viewport's: read as a click, the menu
+    spoke of the row below the current one."""
+
+    def open_from_keyboard(self, table) -> None:
+        event = QContextMenuEvent(
+            QContextMenuEvent.Reason.Keyboard, QPoint(5, 5), QPoint(5, 5)
+        )
+        with mock.patch.object(actions, "open_menu") as shown:
+            QCoreApplication.sendEvent(table, event)
+        self.assertTrue(shown.called)
+
+    def test_the_current_row_of_a_table_that_selects_nothing(self):
+        tab = self.window.calibration_tab
+        tab.resize(900, 900)
+        tab.table.setCurrentCell(2, 0)
+        self.open_from_keyboard(tab.table)
+        self.assertEqual(tab._menu_size, RECOMMENDED_MIB[2])
+
+    def test_no_current_row_means_the_first(self):
+        tab = self.window.calibration_tab
+        tab.resize(900, 900)
+        self.assertEqual(tab.table.currentRow(), -1)
+        self.open_from_keyboard(tab.table)
+        self.assertEqual(tab._menu_size, RECOMMENDED_MIB[0])
+        self.assertEqual(tab.table.currentRow(), 0)
+        self.assertFalse(tab.table.selectionModel().hasSelection())
+
+    def test_a_mouse_menu_event_passes_the_filter(self):
+        tab = self.window.calibration_tab
+        event = QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, QPoint(5, 5), QPoint(5, 5)
+        )
+        with mock.patch.object(actions, "keyboard_position") as position:
+            QCoreApplication.sendEvent(tab.table, event)
+        position.assert_not_called()
+
+    def test_a_mouse_click_is_left_to_the_viewport(self):
+        tab = self.window.calibration_tab
+        tab.resize(900, 900)
+        row = tab.table.visualItemRect(tab.table.item(3, 0)).center()
+        with mock.patch.object(actions, "open_menu"):
+            tab.table.customContextMenuRequested.emit(row)
+        self.assertEqual(tab._menu_size, RECOMMENDED_MIB[3])
 
 
 class LanguageTests(WindowFixture):

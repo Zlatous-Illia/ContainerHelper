@@ -147,9 +147,11 @@ takes about three minutes for the whole series.
 What you need to know:
 
 - **Administrator rights are required.** Otherwise, because of
-  `/filesystem NTFS`, UAC would ask for every container. The program restarts
-  itself via `runas`, always passing the current data folder, and closes the
-  old window: two copies in one folder would write over each other.
+  `/filesystem NTFS`, UAC would ask for every container. The collection runs
+  in a separate process that asks for them once, when it starts; the window
+  itself stays without rights. Closing the window mid-collection asks whether
+  to stop it or leave it running in the background. Before the start the
+  program checks that VeraCrypt's files are signed by IDRIX and warns if not.
 - **VeraCrypt 1.24 or later**: earlier versions have neither `/nosizecheck` nor
   `/quick`. The unmount switch depends on the version: `/unmount` appeared in
   1.26.20, before it there was only `/dismount`. A version that could not be
@@ -270,7 +272,7 @@ without it.
 | `factory.py` | factory data from `containerhelper/data/`, read-only |
 | `veracrypt.py` | finding the installation, version, create/mount/unmount |
 | `collect.py` | order of automatic collection: plan, self-check, step, cleanup |
-| `elevation.py` | what to restart with administrator rights |
+| `jobs.py` | the collection worker: its plan, its files, its launch with rights |
 | `system/` | calls into the OS: Win32 on Windows, "could not tell" elsewhere |
 | `updates.py` | asking GitHub for a newer release, comparing versions |
 | `plot.py` | chart arithmetic: axes, ticks, pixels, hit testing |

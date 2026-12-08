@@ -36,8 +36,9 @@ from containerhelper.ui.calibration_tab import (  # noqa: E402
 from containerhelper.ui.collect_dialog import PATH_KEY, CollectDialog  # noqa: E402
 from containerhelper.ui.record_dialog import RecordDialog  # noqa: E402
 from containerhelper.ui.records_tab import COLUMNS, RecordsTab  # noqa: E402
-from containerhelper.veracrypt import VeraCrypt  # noqa: E402
+from containerhelper.veracrypt import SIGNER  # noqa: E402
 
+from tests.test_ui_collect import InProcessWorker, drain
 from tests.test_veracrypt import Fake, make_install
 
 TINY_SET = FileSet("tiny", "10 файлов по 1 KiB", (Group(10, KIB),))
@@ -77,6 +78,9 @@ class DialogFixture(unittest.TestCase):
 
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
+        # A cleanup, not tearDown: a worker still holding its lock must be
+        # let go first, and the cleanups a test adds run after tearDown.
+        self.addCleanup(self._dir.cleanup)
         self.folder = Path(self._dir.name)
         self.veracrypt_dir = make_install(
             self.folder / "VeraCrypt", "VeraCrypt Format.exe", "VeraCrypt.exe"
@@ -86,14 +90,13 @@ class DialogFixture(unittest.TestCase):
         )
         self.settings.setValue(PATH_KEY, str(self.veracrypt_dir))
 
-    def tearDown(self):
-        self._dir.cleanup()
-
     def dialog(self, **kwargs):
         kwargs.setdefault("sizes", (512,))
         kwargs.setdefault("filesets", (TINY_SET, FAT_SET))
+        kwargs.setdefault("data_dir", self.folder / "data")
         dialog = CollectDialog(settings=self.settings, **kwargs)
         dialog.is_admin = lambda: True
+        dialog.file_signer = lambda path: SIGNER
         dialog._workdir = self.folder
         dialog.with_self_check.setChecked(False)
         return dialog
@@ -451,27 +454,20 @@ class RecordDialogForecastTests(unittest.TestCase):
 
 
 class RunTests(DialogFixture):
-    """A full pass through a real thread: the slack measurement gets out."""
+    """A full pass through the worker: the slack measurement gets out."""
 
     def running_dialog(self, **kwargs):
         dialog = self.dialog(sizes=(), **kwargs)
         dialog.confirm = lambda *_: True
         dialog.report_error = lambda *_: None
         dialog.want_ntfs.setChecked(False)
-        self.fake = Fake()
-        dialog.make_veracrypt = lambda install: VeraCrypt(
-            install=install,
-            run=self.fake.run,
-            pause=self.fake.pause,
-            volumes=self.fake.volumes(),
-        )
+        self.worker = InProcessWorker(Fake())
+        self.addCleanup(self.worker.join)
+        dialog.launch_worker = self.worker
         return dialog
 
     def drain(self, dialog, seconds=10.0):
-        deadline = time.monotonic() + seconds
-        while dialog.running() and time.monotonic() < deadline:
-            _app.processEvents()
-        _app.processEvents()
+        drain(dialog, seconds)
 
     def test_both_sets_are_measured_and_handed_outwards(self):
         dialog = self.running_dialog()
@@ -499,6 +495,7 @@ class RunTests(DialogFixture):
     def test_a_step_without_room_is_counted_as_skipped_not_failed(self):
         dialog = self.running_dialog()
         dialog.free_bytes = lambda: MIB
+        self.worker.free = lambda: MIB
         dialog._start()
         self.drain(dialog)
         text = dialog.log.toPlainText()
@@ -520,6 +517,7 @@ class RunTests(DialogFixture):
         deadline = time.monotonic() + 10.0
         while dialog.running() and time.monotonic() < deadline:
             _app.processEvents()
+            dialog._tick()
             value = dialog.progress.value()
             if not seen or seen[-1] != value:
                 seen.append(value)

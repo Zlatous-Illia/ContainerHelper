@@ -1024,8 +1024,7 @@ record, look at the model, fill in the missing measurements.
 - «Снять автоматически…» ("Collect automatically…") hands all the work to
   VeraCrypt — see "Automatic collection". The dialog is created by the window,
   not by the tab: collection needs both the store to put the measurements in
-  and the data folder, which the program has to pass to itself on an elevated
-  restart.
+  and the data folder, which the worker is told in its plan.
 - «К заводскому» ("Use factory") disables the own measurement, «Вернуть своё»
   ("Restore own") enables it again, «Отключить все свои замеры» ("Disable all
   own measurements") does the same for all of them at once.
@@ -1175,11 +1174,31 @@ is taken from the observed ripple: on overlapping sizes the difference was
 **Administrator rights.** The documentation for `/filesystem NTFS`: "a UAC
 prompt will be displayed unless the process is run with full administrative
 privileges" — on twenty-six sizes, the self-check and the file sets that is
-over thirty prompts in a row. The dialog shows the current rights and offers a
-restart through `ShellExecuteW` with the `runas` verb, passing itself
-`--data <current folder>` so as not to lose portability. After the restart the
-window closes: two copies in one data folder would write over each other.
-Rights cannot be dropped back, so the restart is offered, not done on its own.
+over thirty prompts in a row. So the steps run in the collection worker,
+started with rights through one UAC prompt (see "Collection worker"); the
+window stays without them, and the dialog only says whether a prompt will
+come. Rights cannot be dropped once taken, and the window, which lives for
+weeks, has no use for them.
+
+The window was restarted with rights before (`--data <current folder>`, the
+old window closing so that two copies would not write over each other). That
+gave the whole program rights for the rest of its life to make one
+collection, and it is gone.
+
+**VeraCrypt's signature.** The worker runs `VeraCrypt Format.exe` and
+`VeraCrypt.exe` with administrator rights, from a folder the window chose
+without them: whoever can write to that folder can put any program there,
+and the worker would run it with rights. Before the start the dialog asks
+Windows (`WinVerifyTrust`, without going online for revocation lists) whether
+both files carry a valid Authenticode signature, and whose: VeraCrypt's are
+signed by «IDRIX SARL» (`veracrypt.SIGNER`). If either file is unsigned, its
+signature is broken, or it is signed by someone else, the dialog names the
+file and the signer and asks whether to go on. A warning, not a refusal: an
+own build of VeraCrypt is not an attack, and IDRIX may one day sign under
+another name. The check is the window's, at the start; a file replaced
+between the check and the worker's run is not caught — the warning catches a
+stranger's folder, not a race. Where signatures cannot be read at all (off
+Windows) nothing is asked.
 
 **Cleaning up after itself.** The mounted volume and the container file are
 removed in `finally` — even on a crash and on cancel. Besides, the temporary
@@ -1208,8 +1227,8 @@ Each measurement is saved as soon as it is taken, one by one: collection runs
 for minutes, and on a slow disk even longer, and a crash in the middle must not
 cost everything already measured. Cancelling takes effect between steps —
 cutting VeraCrypt off in the middle would mean leaving a mounted volume and a
-terabyte file. The steps run in a separate thread, otherwise the window would
-freeze solid and there would be nothing to press Stop with.
+terabyte file. The steps run in the worker, a process of its own, and the
+window only reads its files: it never freezes, and Stop is always at hand.
 
 While a run goes, everything it was built from is locked: the VeraCrypt
 choice, the working folder and the whole scope. The scope was once left open,
@@ -1217,6 +1236,147 @@ and a click on a check box rebuilt the plan, reset the bar and enabled Start —
 a second collection could start on top of the running one. A new working
 folder mid-run would also move the disk that the running collection's space
 guard reads.
+
+### Collection worker
+
+Rights cannot be dropped once taken, and only the collection needs them. So
+the collection runs in a process of its own: the same program with
+`--worker collect` and the plan in its arguments, started through one UAC
+prompt (`ShellExecuteW` with `runas`, no window shown), while the window
+stays without rights. A window that already has rights starts it as a plain
+child process, without a prompt and without a console window. The worker has
+no window; it is told apart in `__main__` before Qt is imported, and it
+writes its own log into the same `data\logs\` (see "Log").
+
+The prompt is answered before the launch returns: a declined prompt is a
+failed launch, said at once, and the job's folder, holding only the plan, is
+removed.
+
+**The plan in the arguments, not in a file.** A file can be replaced between
+the UAC prompt and the reading, and the worker runs with rights. The plan is
+compact JSON in base64: the job id, the data folder, the working folder, the
+VeraCrypt folder and version, the window's language, the cluster, the
+metadata model's points and coefficients (the worker sizes each step's space
+by the window's model, not the factory one) and the steps as arrays. A full
+plan is about 4 000 characters. Past `PLAN_ARGUMENT_LIMIT` it goes as the
+`plan.json` file all the same, with its SHA-256 in the arguments: a file that
+does not match is refused. The worker checks every field — absolute paths, a
+job id of the one shape the window makes (nothing that leads out of
+`data\jobs\`, no device name such as `NUL`), known file sets, whole
+numbers where numbers are, no `NaN` — and refuses a plan it cannot vouch for rather than guess.
+
+**Files, not a socket.** Each job has `data\jobs\<id>\`:
+
+| File | Who writes | What |
+|---|---|---|
+| `lock` | worker | Held open without sharing for the worker's whole life. Windows closes it when the process dies, however it dies, so "cannot be opened" means "the worker lives" — no PID, which Windows reuses, no heartbeat, which a long VeraCrypt call would stop. The window's check holds the file for a moment too, so the worker tries for a second before it gives up; a second worker on the same job then exits. |
+| `events.jsonl` | worker | A JSON line per event — `start`, `removed`, `step`, `result`, `done` — flushed to disk before the next step. A result carries the measurement's fields. |
+| `progress.json` | worker | The step and its phase, replaced whole at most ten times a second. |
+| `cancel` | window | Looked for between steps and, at most ten times a second, inside the writing of a file set — where the stop flag was looked at. The only way from the window into the worker, and there is nothing in it to forge. |
+| `plan.json` | window | The plan, so that a window started after this one died knows the steps behind the events. |
+| `carried` | window | How many events from the first are in the store already. |
+
+A file outlives either side: a window that closes or dies mid-collection
+finds the job at its next start.
+
+**Keys and numbers, not text.** An error crosses into the window as a
+catalog key and its parameters (`i18n.Message`), and the window shows it in
+the language of the moment: the window switches language on the fly and may
+speak another one than the worker started with. An OS error's own text has
+no key behind it and travels as it is. The worker's log quotes errors in the
+window's language at the start, as the person was shown them.
+
+**The progress file is replaced, and the replacing retried.** The window
+holds the file open for a moment while reading it, and Windows refuses to
+replace an open file: the worker tries a few times, and a tick lost after
+that is no loss — the next comes a tenth of a second later.
+
+**Only the window writes `Records.json` and `Calibration.json`.** The
+worker writes events; the window carries the measurements into the store
+and, once saved, renames `events.jsonl` to `events.done`. Two processes
+writing one store would write over each other.
+
+An unexpected error in the worker still ends the events with `done`, its
+reason the error's text: otherwise the window would wait for an end that
+never comes.
+
+**The window reads the job on its clock**, four times a second: first whether
+the lock is held, then the new events, then the progress file. In that
+order, because a worker that was gone at the asking had written everything
+it ever would — its `done`, if it wrote one, is in this very reading. Each
+`step` and `result` is shown as the in-process run showed it; each
+measurement goes into the store as it arrives, not at the end. The progress
+file keeps the last tick of a finished step, so it is taken only between a
+step's start and its result, and only for that step.
+
+A worker gone without a `done` — killed, crashed past Python's reach — ends
+the run as soon as the lock lets go and the worker had been heard from; one
+never heard from is waited for `START_GRACE` (a minute: a one-file build
+unpacks itself first), after which it counts as one that never started, a
+refused plan among them. Either way what it had measured is already saved.
+A damaged event is skipped and logged, not trusted. Once the end is taken
+the events are renamed to `events.done`, retried while the file is held
+(an antivirus scanning it); a rename that still fails leaves them for the
+next start, and their measurements, put again, supersede themselves.
+
+**Closing the window mid-collection asks**: stop the collection, leave it
+running in the background, or stay. Stop writes `cancel`, and the window
+closes once the worker has ended. In the background the window closes at
+once and stops following the job; the worker goes on alone, and what it
+measures waits in the job's events for the window's next start. A new
+collection is refused while any job's lock is held: a second worker would
+sweep the first one's containers as orphans, take the same drive letter and
+measure the other's volume. Asked again after Stop, the question still
+offers the background — a full format may take minutes. Until the
+tray (item 8 of the plan) this is the only way to keep a long collection
+running without the window; with the tray, "in the background" becomes
+hiding to it.
+
+**A window's start takes up the jobs** (`jobs.survey`), once it is painted:
+
+- A live job — its lock held — opens the collection dialog following it
+  (`CollectDialog.attach`). The same happens when Collect automatically… is
+  pressed while a job runs: a collection left in the background a minute
+  ago is followed, not refused. Its plan comes from `plan.json`; the events
+  are read from the first, so the log, the bar and the counts come back.
+  The clock counts from the worker's taking its lock (the plan is written
+  before the UAC prompt), so the pace and the time left are the run's own;
+  steps read back count as worked, not skipped. How long the steps already
+  over took is not known, and the log does not say. A live job without a
+  readable plan cannot be followed: the start is refused as before. Only
+  the first live job is followed; two at once is what the start refuses.
+- **A measurement goes into the store once.** The window writes into the
+  job's `carried` file how many events from the first it has put. Whoever
+  takes the job next — a dialog following it again, a later start — puts
+  only the rest. Put again, a measurement would replace the record as it is
+  now: a point the person disabled in between would come back enabled, a
+  removed copy-slack measurement would come back at all. A missing or
+  damaged count carries everything, which is safe, merely blind to those
+  changes.
+- A dead job with `events.jsonl` has its measurements not carried yet put
+  into the store — the steps from `plan.json`, the VeraCrypt version from
+  the plan — in one save; then the events become `events.done`. One message
+  says how many were added: "the measurements are added the next time the
+  program starts" is what closing to the background promised. An
+  unreadable store takes nothing; a refused save leaves the events for the
+  next start and stops there, so the refusal is said once. Events whose plan
+  cannot be read stay too: nothing else says which step a result belongs to.
+- A carried job's folder (`events.done`) goes once no container named
+  `containerhelper-calibration-*.hc` is left in its plan's working folder.
+  They are removed only while no worker lives: a live one may share the
+  folder. One that cannot be removed — its volume still mounted — keeps the
+  job's folder, the only record of where it lies, for the next start; so
+  does a working folder not to be seen now (a drive not attached).
+- A folder with neither a worker nor an event is removed once its plan is
+  older than `STALE_AFTER` (an hour): not at once, because the plan is
+  written before the UAC prompt, and another copy of the program may have
+  the prompt open still. A folder whose name is not a job id is not ours and
+  is left alone.
+
+Two copies of the program on one data folder can still trip over each
+other: one may carry a job another is about to archive. That is left to the
+single instance (item 8 of the plan), which removes the second copy
+altogether.
 
 ### Automatic collection of copy slack
 
@@ -1466,9 +1626,10 @@ Each step's log ends with how long it took. Both corrections and the starting
 pace come from one run with one disk; the step times are what they are
 checked against on the next real run.
 
-Progress goes to the window no more than ten times a second. Without this, a
-file set of ten thousand files would send ten thousand signals across the
-thread boundary and clog the event queue before the window could draw them.
+Progress goes to the window no more than ten times a second: the worker
+replaces its progress file at most that often, and the window reads it on
+its clock. Ten thousand files would otherwise mean ten thousand writes of
+the file.
 
 **The volume written stands next to the file count, not instead of it.** The
 «Один файл 4 GiB» ("One 4 GiB file") set is a single file boundary per several
@@ -1579,7 +1740,7 @@ and container creation.
 |---|---|
 | File | Select sources… (Ctrl+O), Add sources…, New record… (Ctrl+N), Records file…, Exit |
 | View | the four tabs (Ctrl+1…4), Full-height tables, Remember tab, Charts ▸ the four windows |
-| Tools | Collect automatically…, Disable all own measurements… |
+| Tools | Collect automatically…, Disable all own measurements…, Log… |
 | Help | Check for updates…, Check at startup, once a day, About ContainerHelper, About Qt |
 
 Select, Add, New record and Records file repeat a tab's button, but show
@@ -1608,14 +1769,34 @@ boxes in the window header and their View items are one state.
 - Calibration, the coverage table: Measure… or Re-measure…, Use factory or
   Restore own — what the row's buttons do — and Show on chart. The copy-slack
   table: Show on chart, Delete…. These tables select nothing; the row is the
-  one under the mouse. A menu opened from the keyboard (the Menu key) gives
-  its position in other coordinates and is not checked yet.
+  one under the mouse.
 
-**Show on chart** opens the window that draws the measurement and describes
-its point in the line under the charts, as a click on the point does. It
-does not mark, pan or zoom to the point: a point outside the zoom or in a
-hidden series is described but not seen — that is left for later. The
-window is found by the points themselves: a copy-slack measurement holds a
+**A menu opened from the keyboard** (the Menu key, Shift+F10) is about the
+current row: the one the focus frame stands on, which a table that selects
+nothing still has. Without a current row the first one becomes current —
+not selected — so the frame shows what the menu speaks of. Qt hands the
+keyboard menu a position in the table's own coordinates, taken from the
+current cell, while a mouse click comes in the viewport's; read as a click,
+the menu spoke of the row a header's height below the current one, and with
+no current row, of whichever row stood in the middle.
+
+**Show on chart** opens the window that draws the measurement, describes
+its point in the line under the charts, as a click on the point does, and
+brings the point into view: it is ringed, its series comes back if a legend
+click hid it, and every chart that has it zooms in on it — the point in the
+middle of a quarter of the full view, so its neighbours stay in frame. A
+zoom that already holds the point stays: the person chose it. Charts with a
+shared X axis take the X of the first one; the neighbour keeps its own Y
+when the point is already in its frame — the residuals keep their scale
+under the zoomed curve. A chart of categories — the forecast misses — is
+not zoomed, only ringed: a quarter of three records is narrower than one
+bar, and a bar cut off from its zero lies about its length. A detached
+chart's window is raised, since the point is there. Described but not seen
+was the old behaviour: a point outside the zoom or in a hidden series was
+told about, and the person had to find it. The ring is screen only, like
+the crosshair, and follows a click on another point; it leaves with the
+point when fresh data no longer has it. The window is found by the points
+themselves: a copy-slack measurement holds a
 prediction, yet the forecast chart draws copy records only, so a rule from
 the record's fields alone would open a window without it. A coverage row
 shows the point the model uses there: the own one unless it is disabled,
@@ -1636,7 +1817,10 @@ plus Ctrl+1…4 for the tabs, as in a browser. Each key is scoped:
   screen or in one table.
 
 A chart window takes Ctrl+C and Ctrl+S for Copy image and Save image, for
-the chart the mouse last touched; a detached chart's window does not yet.
+the chart the mouse last touched; a detached chart's window takes them for
+its own chart. It needs actions of its own: a key is live only in the window
+that holds its action, and the shared window's stay behind when a chart
+leaves it.
 Exit has no key on Windows: Qt's standard Quit is empty there, and Alt+F4
 closes the window anyway.
 
@@ -1692,6 +1876,74 @@ a Windows protocol handler such as `ms-msdt:` is not something release notes
 get to launch. An `html_url` that is not `https://` is replaced by the
 releases page.
 
+## Log
+
+The program writes down what it does with files and data, in
+`data\logs\`, one file per day:
+
+- `journal-YYYY-MM-DD.log` — the work: each VeraCrypt command with its exit
+  code, each collection step and what it measured or why not, the start and
+  end of a collection, and every change a save made to `Records.json` and
+  `Calibration.json` — added, removed, or changed with the fields that moved.
+  One line per event, the time first;
+- `errors-YYYY-MM-DD.log` — errors only: the text, the traceback and one
+  line about the environment (program version, Windows build, Python,
+  VeraCrypt version once a collection named it). Plain text, read by eye
+  and attached to an issue as it is. The journal gets a line in the error's
+  place that names this file and the error's time;
+- `crash-<time>.txt` — `faulthandler`'s Python stack of every thread, for
+  the death of the process itself (Qt, `ctypes`), which no Python handler
+  hears. The file is opened at start and removed at a clean exit if it is
+  empty; empty ones left by a killed process go at the next start. On
+  Windows `faulthandler` also writes for an exception the process survives
+  — a COM or RPC error inside a shell call — so such a file can outlive a
+  clean exit; it then ends with a line saying the process exited normally,
+  or it would read as a crash.
+
+A minidump was turned down: unreadable without a debugger and symbols, no
+Python stack in it, tens of MiB — and a snapshot of memory may hold a
+password.
+
+**A password never reaches the disk.** Every line passes through one
+filter: the value after `/password`, `/p`, `/pim` and `/tokenpin` is
+masked, whether it comes as a command, a command line or a traceback that
+quotes one — with `-` for `/`, `:` or `=` after the switch, quotes and
+escaped quotes inside them. `/keyfile` stays: it is a path, not the key.
+
+The changes are the difference between what the files held after the last
+load or save and what this save writes, not a line per call that changed
+the lists: the lists are changed in a dozen places, and a log fed by each
+would miss the one nobody remembered. A record is named by its id, and a
+measurement, which has none, by its size and file set; order alone is no
+change. The move of measurements out of an old single-file store is
+written once, when it is read: the save after it starts from the moved
+state. So is a records file that could not be read and was started empty;
+the save refused after it is told as an error.
+
+The log's own words are English whatever the interface speaks: a log is
+read by whoever answers an issue. An error text the person was shown is
+quoted as shown, in the interface language — reworded, it would lose what
+the person saw.
+
+Each line opens, appends and closes the file: the window and the elevated
+collection worker write into one folder, and a line written is on disk even
+if the process dies a moment later. A disk that refuses the line loses the
+line, not the work.
+
+**Keeping.** By default every file is kept. Tools → Log… shows the folder,
+opens it, and takes a term: «Хранить файлы журнала, дней» ("Keep log files,
+days"), a number typed or stepped from 0 to 365; 0 — shown as a word, since
+"0 days" reads as "delete everything" — keeps every file. Not a list of ready
+values: only the person knows how far back they may need to look. The
+term takes effect when the window closes, not as it is typed: typing 30
+passes through 3, and a cleanup at 3 would delete for good what was meant
+to be kept for a month. Files
+older than the term are deleted by the date in their name, not their file
+time, which a copied folder changes; files that are not ours are not
+touched. The cleanup runs at start, when a new term is set, and once a day —
+checked on every line and every hour, since a window may live in the tray
+for weeks.
+
 ## Portable data folder
 
 The program is designed for a folder that is carried around whole:
@@ -1707,7 +1959,12 @@ ContainerHelper\
     settings.ini          window, columns, heights, sortings, units,
                           showing hidden items in the picker,
                           geometry of the chart windows,
-                          path to VeraCrypt and the folder for containers
+                          path to VeraCrypt and the folder for containers,
+                          how long log files are kept
+    logs\
+      journal-YYYY-MM-DD.log   what the program did with files and data
+      errors-YYYY-MM-DD.log    errors, with traceback and environment
+      crash-<time>.txt         the stack of a process that died
 ```
 
 The registry is not touched at all: the settings lie in `settings.ini` next to
@@ -2524,9 +2781,8 @@ and whether a chart has enough width in the grid on a real screen.
   tell" — no rights, no drives, no cluster — exactly as the program answered
   off Windows before the layer; it is there so that the modules import on
   Linux and macOS, and the steps for those systems fill it in. `ctypes` above
-  the layer in the package fails the suite. The elevated launch takes any program, not only
-  "ourselves again": the elevated worker of the automatic collection is
-  planned to go through the same call. The guard covers the package; the
+  the layer in the package fails the suite. The elevated launch is the
+  collection worker's (see "Collection worker"). The guard covers the package; the
   tests keep their one `ctypes` call (a hidden file) behind `IS_WINDOWS`.
 - CI: GitHub Actions runs the whole suite on `windows-latest` with Python 3.12
   for every pull request and every push to `main` (`.github/workflows/tests.yml`). Windows
@@ -2538,8 +2794,11 @@ and whether a chart has enough width in the grid on a real screen.
 - VeraCrypt version: `GetFileVersionInfoW` through `ctypes`. If it cannot be
   read, no harm done: the version is needed by a person in a report, not by the
   calculation.
-- Administrator rights: `IsUserAnAdmin`; the re-request is `ShellExecuteW` with
-  the verb `runas`.
+- Administrator rights: `IsUserAnAdmin`; the worker is started through
+  `ShellExecuteW` with the verb `runas` and `SW_HIDE`.
+- Who signed an exe: `WinVerifyTrust` (Authenticode, revocation lists from the
+  cache only), then `CryptQueryObject` and `CertGetNameStringW` for the name on
+  the signer's certificate.
 - Running VeraCrypt: `subprocess.run` with `CREATE_NO_WINDOW`, so that a console
   window does not flash for each container of a collection: twenty-six sizes,
   the self-check and the file sets.
@@ -2565,9 +2824,24 @@ and whether a chart has enough width in the grid on a real screen.
   taken.
 - The JSON is corrupted — offer to open the `.bak`, do not overwrite the
   original. The message names the file that failed to read: there are two of
-  them.
+  them. The tab then starts empty, and that empty store refuses every save
+  (`Store.unreadable`) until the file is opened again and reads: saved, it
+  would write empty lists over both files — the measurements too, when only
+  the records were damaged — and copy the damaged file into the `.bak` over
+  the last good copy. An edit made meanwhile stays in memory, as with a
+  folder that cannot be written. Automatic collection does not start on such
+  a store: hours of measurements would be refused at every save and lost
+  when the file is opened again. A file that parses as JSON but is not our
+  data — a list on top, a record without a field — counts as damaged too,
+  with its own message naming the file; before, it crashed the start past
+  this guard. A failed open still tells the calculation, which would
+  otherwise keep the models of the store it left.
 - No write permission for the JSON — a message with the path; the data stays in
-  memory.
+  memory. The table and the calculation show what is in memory, the refused
+  edit included: hidden, it would look lost while it is still there. Once
+  the folder can be written, the next save takes it along. On an unreadable
+  store it is never saved: opening the file again replaces the memory, and
+  the refusal says "Nothing was saved".
 - VeraCrypt not found — say where we looked and ask for the folder; collection
   does not start until the folder is given.
 - A collection step failed — write the reason to the log and move on: one failed

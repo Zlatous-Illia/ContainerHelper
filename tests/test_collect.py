@@ -89,18 +89,18 @@ class PlanTests(unittest.TestCase):
 class SelfCheckTests(unittest.TestCase):
     def test_equal_measurements_pass(self):
         same = measurement(SELF_CHECK_MIB, 17_879_040)
-        self.assertEqual(self_check_verdict(same, same), "")
+        self.assertIsNone(self_check_verdict(same, same))
 
     def test_a_small_difference_still_passes(self):
         """On overlapping sizes the difference was 8 KiB and 3 KiB."""
         fast = measurement(SELF_CHECK_MIB, 17_879_040)
         slow = measurement(SELF_CHECK_MIB, 17_879_040 + 8 * 1024)
-        self.assertEqual(self_check_verdict(fast, slow), "")
+        self.assertIsNone(self_check_verdict(fast, slow))
 
     def test_a_real_difference_stops_the_run(self):
         fast = measurement(SELF_CHECK_MIB, 17_879_040)
         slow = measurement(SELF_CHECK_MIB, 17_879_040 + 4 * SELF_CHECK_TOLERANCE)
-        verdict = self_check_verdict(fast, slow)
+        verdict = str(self_check_verdict(fast, slow))
         self.assertIn("не сошлась", verdict)
         self.assertIn(str(fast.metadata_bytes), verdict)
         self.assertIn(str(slow.metadata_bytes), verdict)
@@ -249,7 +249,7 @@ class CollectorTests(Fixture):
         result = collector.run_step(steps[1])
         self.assertTrue(result.fatal)
         self.assertIsNotNone(result.measurement)
-        self.assertIn("не сошлась", result.error)
+        self.assertIn("не сошлась", str(result.error))
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from containerhelper.records import (
     Store,
     StoreError,
     VolumeProfile,
+    calibration_file_for,
     is_usable,
     metadata_points,
     slack_samples,
@@ -249,6 +250,58 @@ class StoreTests(unittest.TestCase):
         self.path.write_text("{not json", encoding="utf-8")
         with self.assertRaises(StoreError):
             Store.load(self.path)
+
+    def test_json_of_the_wrong_shape_raises_naming_the_file(self):
+        """Not AttributeError at startup: that went past Store.unreadable."""
+        calibration = calibration_file_for(self.path)
+        cases = {
+            "a list on top": (self.path, "[]"),
+            "a record without its size": (
+                self.path, '{"schema": 7, "records": [{"id": "x"}]}'
+            ),
+            "a number for the list": (self.path, '{"schema": 7, "records": 5}'),
+            "a word for a size": (
+                self.path, '{"schema": 7, "records": [{"container_mib": "big"}]}'
+            ),
+            "an infinite size": (
+                self.path, '{"schema": 7, "records": [{"container_mib": 1e999}]}'
+            ),
+            "a damaged measurements file": (
+                calibration, '{"schema": 7, "calibration": ["x"]}'
+            ),
+        }
+        for name, (path, text) in cases.items():
+            with self.subTest(name):
+                self.path.unlink(missing_ok=True)
+                calibration.unlink(missing_ok=True)
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaises(StoreError) as caught:
+                    Store.load(self.path)
+                self.assertIn(str(path), str(caught.exception))
+
+    def test_another_code_page_is_damage_not_a_crash(self):
+        self.path.write_bytes('{"schema": 7, "records": [{"note": "заметка"}]}'.encode("cp1251"))
+        with self.assertRaises(StoreError):
+            Store.load(self.path)
+
+    def test_an_unreadable_store_refuses_to_save(self):
+        """Saving it would write empty lists over both files and the .bak."""
+        Store(path=self.path, records=[reference.CACHE_1]).save()
+        good = self.path.read_text(encoding="utf-8")
+        Store(path=self.path).backup_path.write_text(good, encoding="utf-8")
+        self.path.write_text("{not json", encoding="utf-8")
+        calibration = calibration_file_for(self.path)
+        calibration.write_text('{"schema": 7, "calibration": []}', encoding="utf-8")
+
+        store = Store(path=self.path, unreadable="damaged")
+        store.records.append(reference.CACHE_4)
+        with self.assertRaises(StoreError):
+            store.save()
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "{not json")
+        self.assertEqual(store.backup_path.read_text(encoding="utf-8"), good)
+        self.assertEqual(
+            calibration.read_text(encoding="utf-8"), '{"schema": 7, "calibration": []}'
+        )
 
     def test_unknown_schema_raises(self):
         self.path.write_text('{"schema": 99, "records": []}', encoding="utf-8")

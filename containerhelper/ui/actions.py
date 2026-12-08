@@ -28,10 +28,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Iterator, Sequence
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QPoint, Qt
+from PySide6.QtGui import QAction, QContextMenuEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QAbstractItemView,
     QAbstractScrollArea,
     QCheckBox,
     QMenu,
@@ -183,6 +184,12 @@ def build_menu(parent: QWidget, entries: Entries) -> QMenu:
     return menu
 
 
+def open_menu(menu: QMenu, where: QPoint) -> None:
+    """Show a context menu and wait for it. Replaced in tests: a shown menu
+    blocks until it is closed, and a test has nothing to close it with."""
+    menu.exec(where)
+
+
 def attach_menu(
     widget: QWidget, entries: Callable[[QPoint], Entries]
 ) -> Callable[[QPoint], QMenu]:
@@ -205,12 +212,60 @@ def attach_menu(
     def show(position: QPoint) -> None:
         menu = menu_at(position)
         if menu.actions():
-            menu.exec(origin.mapToGlobal(position))
+            open_menu(menu, origin.mapToGlobal(position))
         menu.deleteLater()
 
     widget.setContextMenuPolicy(Qt.CustomContextMenu)
     widget.customContextMenuRequested.connect(show)
+    KeyboardMenu(widget, show)
     return menu_at
+
+
+def keyboard_position(widget: QWidget) -> QPoint:
+    """Where a menu opened from the keyboard is about, in `attach_menu`'s
+    coordinates: the current row of a view, the middle of anything else.
+
+    A view without a current row gets the first one as current, not as
+    selected: the focus frame then shows which row the menu speaks of, and
+    a table that selects nothing still selects nothing.
+    """
+    if not isinstance(widget, QAbstractItemView):
+        return widget.rect().center()
+    index = widget.currentIndex()
+    model = widget.model()
+    if not index.isValid() and model is not None and model.rowCount() > 0:
+        index = model.index(0, 0)
+        widget.selectionModel().setCurrentIndex(index, QItemSelectionModel.NoUpdate)
+    if not index.isValid():
+        return QPoint(0, 0)
+    widget.scrollTo(index)
+    return widget.visualRect(index).center()
+
+
+class KeyboardMenu(QObject):
+    """Opens a widget's context menu from the keyboard at the right row.
+
+    The Menu key and Shift+F10 reach a table with a position in the table's
+    own coordinates — Qt takes it from the current cell plus the header —
+    while a mouse click comes in the viewport's. Read as a click, the
+    keyboard menu spoke of the row below the current one, and in a table
+    without a current row, of whichever row stood in the middle.
+    """
+
+    def __init__(self, widget: QWidget, show: Callable[[QPoint], None]) -> None:
+        super().__init__(widget)
+        self._widget = widget
+        self._show = show
+        widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 — Qt's name
+        if (
+            event.type() == QEvent.Type.ContextMenu
+            and event.reason() == QContextMenuEvent.Reason.Keyboard
+        ):
+            self._show(keyboard_position(self._widget))
+            return True
+        return False
 
 
 def mnemonic(text: str) -> str:
