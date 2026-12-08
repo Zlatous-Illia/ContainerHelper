@@ -142,9 +142,12 @@ required and of the step weight in bytes. A step comes in two kinds: an empty
 volume (an NTFS point) and a volume with a file set (a copy-slack
 measurement). Also without Qt.
 
-**`elevation.py`** — what to restart with administrator rights (itself plus
-`--data`); the launch itself is `system.launch_elevated`, which takes any
-program, so the elevated collection worker goes through the same call.
+**`jobs.py`** — the collection worker: the plan (`Plan`, checked field by
+field), the job's files in `data\jobs\<id>\` (`JobFiles`: lock, events,
+progress, cancel), the run (`Runner`) and the launch (`launch_worker`:
+`runas` through one UAC prompt, or a plain child when the window has rights
+already). `--worker collect` is told apart in `__main__` before Qt is
+imported. No Qt.
 
 **`plot.py`** — chart arithmetic: round ticks on the 1-2-5 ladder, mapping
 values to pixels (`Span`, `Frame`), finding the point under the cursor. No Qt.
@@ -513,7 +516,7 @@ lives for.
 
 ## Automating calibration collection through the VeraCrypt CLI
 
-Implemented: `veracrypt.py` → `collect.py` → `elevation.py` → the
+Implemented: `veracrypt.py` → `collect.py` → `jobs.py` (the worker) → the
 `ui/collect_dialog.py` dialog, the Collect automatically… button on the
 Calibration tab. The full description is the "Automatic collection" section of
 `SPEC.md`; checked against the VeraCrypt 1.26.24 documentation
@@ -560,15 +563,26 @@ What breaks silently if touched:
   inside the volume knows nothing about it.
 - **Administrator rights** are needed because of `/filesystem NTFS`: without
   them UAC would ask for every container of the run — twenty-six sizes, the
-  self-check and the file sets. The restart goes through `ShellExecuteW` with
-  `runas` and a mandatory `--data <current folder>` — otherwise portability
-  ends. After the restart the window closes: two copies in one data folder
+  self-check and the file sets. Only the worker gets them, through one
+  prompt; the window stays without. The plan carries the data folder as an
+  absolute path — otherwise portability ends.
+- **Only the window writes the store.** The worker writes events; the window
+  puts each measurement through `put_calibration` as it arrives and renames
+  `events.jsonl` to `events.done` at the end. Two processes on one store
   would write over each other.
-- **The steps run in a separate thread.** Cancelling takes effect between
-  steps and inside the writing of a file set — the half-written file set is
-  thrown away with the container anyway. But breaking off a running VeraCrypt
-  in the middle means leaving a mounted volume and a terabyte file, so
-  creation is carried through to the end.
+- **Liveness is asked before the events are read**, never after: a worker
+  gone at the asking has written all it ever will. A worker never heard
+  from is waited for `START_GRACE`, not declared dead at once — it may still
+  be starting.
+- **VeraCrypt's exe files are checked for IDRIX's signature** before the
+  worker runs them with rights; a stranger's signature is a warning the
+  person may accept, not a refusal.
+- **The steps run in the worker, not in the window.** Cancelling is the
+  `cancel` file, looked for between steps and inside the writing of a file
+  set — the half-written file set is thrown away with the container anyway.
+  But breaking off a running VeraCrypt in the middle means leaving a mounted
+  volume and a terabyte file, so creation is carried through to the end.
+  Closing the window mid-run asks: stop, leave in the background, or stay.
 - **Space is computed by the same model that the collection calibrates.** A
   dynamic container takes up disk only with its written clusters: an empty
   terabyte volume costs 136 MiB, not a terabyte. The uncalibrated model

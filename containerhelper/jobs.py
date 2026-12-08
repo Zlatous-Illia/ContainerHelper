@@ -47,6 +47,8 @@ import math
 import os
 import re
 import secrets
+import shutil
+import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, fields
@@ -55,10 +57,11 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from . import __version__, journal, system
-from .collect import Collector, Measurement, Progress, Step, StepResult
+from .collect import PHASES, Collector, Measurement, Progress, Step, StepResult
 from .fileset import fileset_by_key
 from .i18n import LANGUAGES, Message, message, set_language
 from .model import DEFAULT_CLUSTER_BYTES, MetadataModel
+from .paths import program_dir
 from .veracrypt import VeraCrypt, install_at
 
 #: The folder of jobs inside the data folder, one subfolder per job.
@@ -121,6 +124,20 @@ JOB_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{8}")
 HOLD_ATTEMPTS = 20
 HOLD_PAUSE = 0.05
 
+#: How long a started worker may go without taking its lock, in seconds,
+#: before the window counts it as one that never started. The UAC prompt is
+#: answered before the launch returns, so this is only the start of the
+#: process: a second from the sources, several for a one-file build that
+#: unpacks itself first. A plan the worker refused ends it the same silent
+#: way — it has no data folder to say so in.
+START_GRACE = 60.0
+
+#: How many times the events file's renaming is tried, and the pause
+#: between. An antivirus scanning the fresh file holds it for a moment, and
+#: Windows refuses to rename an open file.
+RENAME_ATTEMPTS = 10
+RENAME_PAUSE = 0.1
+
 
 class PlanError(ValueError):
     """The plan cannot be read: damaged, forged or of another format."""
@@ -128,6 +145,20 @@ class PlanError(ValueError):
 
 def jobs_dir(data_dir: Path) -> Path:
     return Path(data_dir) / JOBS_DIR_NAME
+
+
+def live_jobs(data_dir: Path) -> list[Path]:
+    """The jobs whose worker holds its lock right now.
+
+    A second worker beside a live one would sweep its containers as orphans,
+    take the same drive letter and measure the other's volume.
+    """
+    root = jobs_dir(data_dir)
+    try:
+        folders = sorted(item for item in root.iterdir() if item.is_dir())
+    except OSError:
+        return []
+    return [folder for folder in folders if JobFiles(folder).is_alive()]
 
 
 def new_job_id(now: datetime | None = None) -> str:
@@ -352,6 +383,32 @@ def worker_command(arguments: Sequence[str]) -> tuple[str, list[str]]:
     return sys.executable, [*prefix, *arguments]
 
 
+def launch_worker(plan: Plan, window_is_admin: bool) -> bool:
+    """Start the worker for the plan. False — it did not start.
+
+    Without rights, through the UAC prompt: one prompt for the whole run.
+    A window that has rights already starts it as a plain child process,
+    without a prompt and without a console window. Either way the worker
+    lives on its own: closing the window does not end it.
+    """
+    executable, arguments = worker_command(worker_arguments(plan))
+    if not window_is_admin:
+        return system.launch_elevated(executable, arguments, program_dir())
+    try:
+        subprocess.Popen(
+            [executable, *arguments],
+            cwd=program_dir(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            **system.no_window_options(),
+        )
+    except OSError:
+        return False
+    return True
+
+
 def _value(argv: Sequence[str], name: str) -> str | None:
     for index, item in enumerate(argv):
         if item == name and index + 1 < len(argv):
@@ -413,6 +470,10 @@ class JobFiles:
     @property
     def progress(self) -> Path:
         return self.directory / PROGRESS_NAME
+
+    @property
+    def done(self) -> Path:
+        return self.directory / DONE_NAME
 
     @property
     def cancel(self) -> Path:
@@ -513,8 +574,47 @@ class JobFiles:
             return None
         return data if isinstance(data, dict) else None
 
+    def archive(self) -> bool:
+        """Mark the events as carried into the store: `events.jsonl` becomes
+        `events.done`. False — the file is still there under its old name,
+        and the next window start carries its measurements again, which
+        supersede themselves and change nothing."""
+        for attempt in range(RENAME_ATTEMPTS):
+            if attempt:
+                self.pause(RENAME_PAUSE)
+            try:
+                os.replace(self.events, self.done)
+                return True
+            except PermissionError:
+                continue
+            except OSError:
+                return False
+        return False
+
+    def discard(self) -> None:
+        """Remove the job's folder: its worker never started."""
+        shutil.rmtree(self.directory, ignore_errors=True)
+
 
 # --- events ----------------------------------------------------------------
+
+
+def progress_from(data: dict | None) -> tuple[int, Progress] | None:
+    """The step number and its progress back from the progress file. None
+    for anything that is not what the worker writes."""
+    if not data:
+        return None
+    phase = data.get("phase")
+    if phase not in PHASES:
+        return None
+    numbers = {}
+    for name in ("index", "files_done", "files_total", "bytes_done", "bytes_total"):
+        value = data.get(name, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        numbers[name] = value
+    index = numbers.pop("index")
+    return index, Progress(phase, **numbers)
 
 
 def error_to_json(error: Message | str) -> dict | str:

@@ -233,6 +233,31 @@ def find_install(extra: Iterable[str | os.PathLike[str]] = ()) -> Install | None
     return None
 
 
+#: The name on the certificate VeraCrypt's exe files are signed with. Only a
+#: warning hangs on it, not a refusal: if IDRIX ever signs under another
+#: name, the person is asked once more per run until this is updated.
+SIGNER = "IDRIX SARL"
+
+
+def unsigned_files(
+    install: Install,
+    signer: Callable[[Path], "str | None"] = system.file_signer,
+) -> list[tuple[Path, str]]:
+    """The install's exe files not signed by IDRIX, with who did sign them
+    ("" — nobody Windows trusts).
+
+    Both files: the collection runs both with administrator rights. Empty
+    also where signatures cannot be checked at all (`None` from the system
+    layer): there is nothing to warn about there, only nothing known.
+    """
+    found = []
+    for path in (install.format_exe, install.mount_exe):
+        name = signer(path)
+        if name is not None and name != SIGNER:
+            found.append((path, name))
+    return found
+
+
 def missing_report(directory: str | os.PathLike[str]) -> str:
     """What is missing in the given folder. Empty means everything is there."""
     path = Path(directory)

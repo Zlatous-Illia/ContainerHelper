@@ -15,8 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from containerhelper import elevation, system
-from containerhelper.paths import DATA_ARGUMENT, program_dir
+from containerhelper import system
 from containerhelper.system import posix
 
 PACKAGE = Path(system.__file__).resolve().parent.parent
@@ -81,6 +80,8 @@ class PosixTests(unittest.TestCase):
         self.assertEqual(posix.file_version(Path(sys.executable)), "")
         self.assertFalse(posix.is_admin())
         self.assertFalse(posix.launch_elevated(sys.executable, [], Path(".")))
+        # Nothing to check signatures with: "could not tell", not "unsigned".
+        self.assertIsNone(posix.file_signer(Path(sys.executable)))
         self.assertEqual(posix.no_window_options(), {})
 
     def test_root_path_keeps_the_letter_without_a_slash(self):
@@ -170,7 +171,7 @@ class WindowsTests(unittest.TestCase):
                 r"C:\Py\python.exe",
                 r'-m x "C:\My Data"',
                 r"C:\App",
-                windows.SW_SHOWNORMAL,
+                windows.SW_HIDE,
             ),
         )
         # 32 and below is an error code, the refused UAC prompt among them.
@@ -243,21 +244,42 @@ class HeldFileTests(unittest.TestCase):
         system.release_file(None)
 
 
-class ElevationTests(unittest.TestCase):
-    def test_relaunch_passes_itself_and_the_data_folder(self):
-        data = Path(r"C:\Portable Data")
-        with mock.patch.object(
-            system, "launch_elevated", return_value=True
-        ) as launch:
-            self.assertTrue(elevation.relaunch_as_admin(data))
-        executable, arguments, workdir = launch.call_args.args
-        self.assertEqual(executable, sys.executable)
-        self.assertEqual(arguments[-2:], [DATA_ARGUMENT, str(data)])
-        self.assertEqual(workdir, program_dir())
+@unittest.skipUnless(system.IS_WINDOWS, "Authenticode")
+class SignatureTests(unittest.TestCase):
+    """Who signed an exe: the name only when Windows trusts the signature."""
 
-    def test_a_refused_prompt_is_false(self):
-        with mock.patch.object(system, "launch_elevated", return_value=False):
-            self.assertFalse(elevation.relaunch_as_admin(None))
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.folder = Path(self._dir.name)
+
+    def signed_file(self) -> Path:
+        """An exe with an embedded signature, or a skip where there is none:
+        the interpreter of python.org's builds is signed, others may not be."""
+        path = Path(sys.executable)
+        if not system.file_signer(path):
+            self.skipTest("the interpreter carries no signature here")
+        return path
+
+    def test_a_signed_file_names_its_signer(self):
+        path = self.signed_file()
+        self.assertIn("Python", system.file_signer(path))
+
+    def test_an_unsigned_file_has_none(self):
+        path = self.folder / "plain.exe"
+        path.write_bytes(b"MZ" + bytes(1022))
+        self.assertEqual(system.file_signer(path), "")
+
+    def test_a_changed_byte_breaks_the_signature(self):
+        """A replaced file keeps the certificate, not its trust."""
+        data = bytearray(self.signed_file().read_bytes())
+        data[len(data) // 4] ^= 0xFF
+        path = self.folder / "changed.exe"
+        path.write_bytes(bytes(data))
+        self.assertEqual(system.file_signer(path), "")
+
+    def test_a_missing_file_has_none(self):
+        self.assertEqual(system.file_signer(self.folder / "absent.exe"), "")
 
 
 if __name__ == "__main__":

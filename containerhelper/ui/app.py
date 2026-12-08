@@ -535,9 +535,9 @@ class MainWindow(QMainWindow):
         """Build the automatic collection dialog and connect it to the store.
 
         The window creates the dialog, not the tab: collection needs both the
-        store to put measurements into and the data folder — it has to be
-        passed on to the program itself on an elevated restart, otherwise
-        portability ends.
+        store to put measurements into and the data folder — the worker is
+        told it in its plan, and writes its job's files and its log there,
+        otherwise portability ends.
         """
         dialog = CollectDialog(
             sizes=RECOMMENDED_MIB,
@@ -552,7 +552,6 @@ class MainWindow(QMainWindow):
             forbidden_sizes=RECOMMENDED_MIB,
         )
         dialog.pointMeasured.connect(self.records_tab.store_calibration_point)
-        dialog.relaunchRequested.connect(self.close)
         return dialog
 
     def _collect_points(self) -> None:

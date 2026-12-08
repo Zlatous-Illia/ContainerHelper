@@ -108,7 +108,7 @@ its English term.
 | mount; unmount | «смонтировать»; «размонтировать» | *Dismount* only when naming VeraCrypt's old `/dismount` switch. |
 | cleanup | «уборка» | |
 | orphaned container | «осиротевший контейнер» | |
-| administrator rights; elevated restart | «права администратора»; «перезапуск от администратора» | |
+| administrator rights | «права администратора» | The collection worker has them; the window does not. |
 | system layer | «системный слой» | `containerhelper/system/`: every call into the OS by hand. |
 | portable data folder | «портативная папка», «папка данных» | |
 | working folder | «рабочая папка» | Where collection creates its containers. |

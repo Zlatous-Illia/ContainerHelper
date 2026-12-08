@@ -1024,8 +1024,7 @@ record, look at the model, fill in the missing measurements.
 - «Снять автоматически…» ("Collect automatically…") hands all the work to
   VeraCrypt — see "Automatic collection". The dialog is created by the window,
   not by the tab: collection needs both the store to put the measurements in
-  and the data folder, which the program has to pass to itself on an elevated
-  restart.
+  and the data folder, which the worker is told in its plan.
 - «К заводскому» ("Use factory") disables the own measurement, «Вернуть своё»
   ("Restore own") enables it again, «Отключить все свои замеры» ("Disable all
   own measurements") does the same for all of them at once.
@@ -1175,11 +1174,31 @@ is taken from the observed ripple: on overlapping sizes the difference was
 **Administrator rights.** The documentation for `/filesystem NTFS`: "a UAC
 prompt will be displayed unless the process is run with full administrative
 privileges" — on twenty-six sizes, the self-check and the file sets that is
-over thirty prompts in a row. The dialog shows the current rights and offers a
-restart through `ShellExecuteW` with the `runas` verb, passing itself
-`--data <current folder>` so as not to lose portability. After the restart the
-window closes: two copies in one data folder would write over each other.
-Rights cannot be dropped back, so the restart is offered, not done on its own.
+over thirty prompts in a row. So the steps run in the collection worker,
+started with rights through one UAC prompt (see "Collection worker"); the
+window stays without them, and the dialog only says whether a prompt will
+come. Rights cannot be dropped once taken, and the window, which lives for
+weeks, has no use for them.
+
+The window was restarted with rights before (`--data <current folder>`, the
+old window closing so that two copies would not write over each other). That
+gave the whole program rights for the rest of its life to make one
+collection, and it is gone.
+
+**VeraCrypt's signature.** The worker runs `VeraCrypt Format.exe` and
+`VeraCrypt.exe` with administrator rights, from a folder the window chose
+without them: whoever can write to that folder can put any program there,
+and the worker would run it with rights. Before the start the dialog asks
+Windows (`WinVerifyTrust`, without going online for revocation lists) whether
+both files carry a valid Authenticode signature, and whose: VeraCrypt's are
+signed by «IDRIX SARL» (`veracrypt.SIGNER`). If either file is unsigned, its
+signature is broken, or it is signed by someone else, the dialog names the
+file and the signer and asks whether to go on. A warning, not a refusal: an
+own build of VeraCrypt is not an attack, and IDRIX may one day sign under
+another name. The check is the window's, at the start; a file replaced
+between the check and the worker's run is not caught — the warning catches a
+stranger's folder, not a race. Where signatures cannot be read at all (off
+Windows) nothing is asked.
 
 **Cleaning up after itself.** The mounted volume and the container file are
 removed in `finally` — even on a crash and on cancel. Besides, the temporary
@@ -1208,8 +1227,8 @@ Each measurement is saved as soon as it is taken, one by one: collection runs
 for minutes, and on a slow disk even longer, and a crash in the middle must not
 cost everything already measured. Cancelling takes effect between steps —
 cutting VeraCrypt off in the middle would mean leaving a mounted volume and a
-terabyte file. The steps run in a separate thread, otherwise the window would
-freeze solid and there would be nothing to press Stop with.
+terabyte file. The steps run in the worker, a process of its own, and the
+window only reads its files: it never freezes, and Stop is always at hand.
 
 While a run goes, everything it was built from is locked: the VeraCrypt
 choice, the working folder and the whole scope. The scope was once left open,
@@ -1221,15 +1240,17 @@ guard reads.
 ### Collection worker
 
 Rights cannot be dropped once taken, and only the collection needs them. So
-the collection is to run in a process of its own: the same program with
+the collection runs in a process of its own: the same program with
 `--worker collect` and the plan in its arguments, started through one UAC
-prompt, while the window stays without rights. A window that already has
-rights starts it without a prompt. The worker has no window; it is told
-apart in `__main__` before Qt is imported, and it writes its own log into
-the same `data\logs\` (see "Log").
+prompt (`ShellExecuteW` with `runas`, no window shown), while the window
+stays without rights. A window that already has rights starts it as a plain
+child process, without a prompt and without a console window. The worker has
+no window; it is told apart in `__main__` before Qt is imported, and it
+writes its own log into the same `data\logs\` (see "Log").
 
-The dialog does not start it yet: until it does, the steps run in a thread of
-the window and the elevated restart below stays.
+The prompt is answered before the launch returns: a declined prompt is a
+failed launch, said at once, and the job's folder, holding only the plan, is
+removed.
 
 **The plan in the arguments, not in a file.** A file can be replaced between
 the UAC prompt and the reading, and the worker runs with rights. The plan is
@@ -1277,6 +1298,38 @@ writing one store would write over each other.
 An unexpected error in the worker still ends the events with `done`, its
 reason the error's text: otherwise the window would wait for an end that
 never comes.
+
+**The window reads the job on its clock**, four times a second: first whether
+the lock is held, then the new events, then the progress file. In that
+order, because a worker that was gone at the asking had written everything
+it ever would — its `done`, if it wrote one, is in this very reading. Each
+`step` and `result` is shown as the in-process run showed it; each
+measurement goes into the store as it arrives, not at the end. The progress
+file keeps the last tick of a finished step, so it is taken only between a
+step's start and its result, and only for that step.
+
+A worker gone without a `done` — killed, crashed past Python's reach — ends
+the run as soon as the lock lets go and the worker had been heard from; one
+never heard from is waited for `START_GRACE` (a minute: a one-file build
+unpacks itself first), after which it counts as one that never started, a
+refused plan among them. Either way what it had measured is already saved.
+A damaged event is skipped and logged, not trusted. Once the end is taken
+the events are renamed to `events.done`, retried while the file is held
+(an antivirus scanning it); a rename that still fails leaves them for the
+next start, and their measurements, put again, supersede themselves.
+
+**Closing the window mid-collection asks**: stop the collection, leave it
+running in the background, or stay. Stop writes `cancel`, and the window
+closes once the worker has ended. In the background the window closes at
+once and stops following the job; the worker goes on alone, and what it
+measures waits in the job's events for the window's next start. A new
+collection is refused while any job's lock is held: a second worker would
+sweep the first one's containers as orphans, take the same drive letter and
+measure the other's volume. Asked again after Stop, the question still
+offers the background — a full format may take minutes. Until the
+tray (item 8 of the plan) this is the only way to keep a long collection
+running without the window; with the tray, "in the background" becomes
+hiding to it.
 
 ### Automatic collection of copy slack
 
@@ -1526,9 +1579,10 @@ Each step's log ends with how long it took. Both corrections and the starting
 pace come from one run with one disk; the step times are what they are
 checked against on the next real run.
 
-Progress goes to the window no more than ten times a second. Without this, a
-file set of ten thousand files would send ten thousand signals across the
-thread boundary and clog the event queue before the window could draw them.
+Progress goes to the window no more than ten times a second: the worker
+replaces its progress file at most that often, and the window reads it on
+its clock. Ten thousand files would otherwise mean ten thousand writes of
+the file.
 
 **The volume written stands next to the file count, not instead of it.** The
 «Один файл 4 GiB» ("One 4 GiB file") set is a single file boundary per several
@@ -2680,9 +2734,8 @@ and whether a chart has enough width in the grid on a real screen.
   tell" — no rights, no drives, no cluster — exactly as the program answered
   off Windows before the layer; it is there so that the modules import on
   Linux and macOS, and the steps for those systems fill it in. `ctypes` above
-  the layer in the package fails the suite. The elevated launch takes any program, not only
-  "ourselves again": the collection worker (see "Collection worker") goes
-  through the same call. The guard covers the package; the
+  the layer in the package fails the suite. The elevated launch is the
+  collection worker's (see "Collection worker"). The guard covers the package; the
   tests keep their one `ctypes` call (a hidden file) behind `IS_WINDOWS`.
 - CI: GitHub Actions runs the whole suite on `windows-latest` with Python 3.12
   for every pull request and every push to `main` (`.github/workflows/tests.yml`). Windows
@@ -2694,8 +2747,11 @@ and whether a chart has enough width in the grid on a real screen.
 - VeraCrypt version: `GetFileVersionInfoW` through `ctypes`. If it cannot be
   read, no harm done: the version is needed by a person in a report, not by the
   calculation.
-- Administrator rights: `IsUserAnAdmin`; the re-request is `ShellExecuteW` with
-  the verb `runas`.
+- Administrator rights: `IsUserAnAdmin`; the worker is started through
+  `ShellExecuteW` with the verb `runas` and `SW_HIDE`.
+- Who signed an exe: `WinVerifyTrust` (Authenticode, revocation lists from the
+  cache only), then `CryptQueryObject` and `CertGetNameStringW` for the name on
+  the signer's certificate.
 - Running VeraCrypt: `subprocess.run` with `CREATE_NO_WINDOW`, so that a console
   window does not flash for each container of a collection: twenty-six sizes,
   the self-check and the file sets.

@@ -4,10 +4,10 @@ The collection logic lives in `collect.py` and knows nothing about Qt. Here is
 only what the dialog exists for: find VeraCrypt (and ask if it is not found),
 show what is going on, and let the user stop it.
 
-The steps run in a separate thread. Creating and mounting a container takes
-seconds, minutes with a full format, and writing a four-gigabyte file set
-longer still; in the window's thread all of this would freeze it solid, and
-there would be no way to press Stop.
+The steps run in the collection worker (`jobs.py`), a process of its own
+with administrator rights, started through one UAC prompt. The dialog reads
+the job's files on a timer, shows the steps, carries each measurement into
+the store and asks the worker to stop with a file.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Callable, Sequence
 
-from PySide6.QtCore import QEvent, QObject, QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -34,12 +34,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import journal
+from .. import journal, system
 from ..collect import (
     INITIAL_RATE_BYTES,
     PHASE_WRITE,
     PHASES,
-    Collector,
     Progress,
     Step,
     StepResult,
@@ -53,22 +52,33 @@ from ..collect import (
     total_bytes,
     written_bytes,
 )
-from ..elevation import is_admin, relaunch_as_admin
 from ..fileset import FileSet
 from ..formatting import UNIT_AUTO, fmt_both, fmt_with_unit
-from ..i18n import tr, tr_n
+from ..i18n import Message, current, message, tr, tr_n
+from ..jobs import (
+    START_GRACE,
+    JobFiles,
+    Plan,
+    error_from_json,
+    launch_worker,
+    live_jobs,
+    new_job_id,
+    progress_from,
+    result_from_event,
+)
 from ..model import MIB, CopySlackModel, MetadataModel, SafetyModel
-from ..paths import is_writable
+from ..paths import default_data_dir, is_writable
 from ..records import UNREAD_VERSION
 from .language import repeated_change
 from .table import scrollable, wrapped
 from ..veracrypt import (
     FORMAT_NAMES,
     MOUNT_NAMES,
-    VeraCrypt,
+    SIGNER,
     find_install,
     install_at,
     missing_report,
+    unsigned_files,
     version_notice,
 )
 
@@ -90,11 +100,6 @@ def _not_found() -> str:
 #: edit templates has already collapsed once.
 LINE_BREAK = chr(10)
 
-#: How often progress is sent to the window. A set of ten thousand files would
-#: send ten thousand signals across the thread boundary and clog the event
-#: queue before the window could paint them.
-PROGRESS_INTERVAL = 0.1
-
 #: The share of the way after which the remaining-time estimate stops being a
 #: guess. Before it, the speed is measured over the first seconds of creating
 #: a container and is off several times over.
@@ -110,14 +115,18 @@ MIN_CONTENT_WIDTH = 640
 #: boxes themselves.
 NOTE_INDENT = 20
 
-#: How often the window repaints the clock and the bar on its own, in
-#: milliseconds. Time used to move only together with progress, and progress
+#: How often the window reads the job's files and repaints the clock and the
+#: bar, in milliseconds. Time used to move only together with progress, and progress
 #: comes from the step: during a full format and during mounting there is
 #: none at all, and the clock stood still for minutes — the only sign that the
 #: program was alive froze exactly when it was needed. A quarter of a second,
 #: not a whole one: the bar goes by time through those phases, and moving once
 #: a second it moves in jerks.
 CLOCK_INTERVAL = 250
+
+#: What the person chose on closing the window mid-collection.
+CLOSE_STOP = "stop"
+CLOSE_BACKGROUND = "background"
 
 ModelProvider = Callable[[], "tuple[MetadataModel, CopySlackModel]"]
 SafetyProvider = Callable[[], SafetyModel]
@@ -133,79 +142,6 @@ def _clock(seconds: float) -> str:
     return f"{minutes}:{secs:02d}"
 
 
-class CollectWorker(QObject):
-    """Runs the steps in its own thread and reports on them through signals."""
-
-    stepStarted = Signal(int, str)
-    stepFinished = Signal(object)
-    #: The step number and what is happening inside it. Throttling is here
-    #: too: without it there would be as many signals as files in the set.
-    stepProgress = Signal(int, object)
-    note = Signal(str)
-    #: Empty — ran to the end. Otherwise the reason it stopped.
-    done = Signal(str)
-
-    def __init__(self, collector: Collector) -> None:
-        super().__init__()
-        self.collector = collector
-        self._stop = False
-        self._index = 0
-        self._last_sent = 0.0
-        self._last_phase = ""
-        collector.progress = self._on_progress
-        collector.should_stop = self.stopping
-
-    def stop(self) -> None:
-        """Stop the collection.
-
-        Between steps — at once. Inside a step the cancel reaches down into
-        the writing of the file set: four gigabytes take minutes to write, and
-        there is no point waiting for the end, the unfinished set is thrown
-        away together with the container anyway. But a running VeraCrypt
-        cannot be interrupted without leaving behind a mounted volume and a
-        terabyte file — creation and formatting are carried through to the
-        end.
-        """
-        self._stop = True
-
-    def stopping(self) -> bool:
-        return self._stop
-
-    def _on_progress(self, progress: Progress) -> None:
-        now = time.monotonic()
-        if progress.phase == self._last_phase and now - self._last_sent < PROGRESS_INTERVAL:
-            return
-        self._last_sent = now
-        self._last_phase = progress.phase
-        self.stepProgress.emit(self._index, progress)
-
-    def run(self) -> None:
-        reason = ""
-        try:
-            removed = self.collector.prepare()
-            if removed:
-                self.note.emit(
-                    tr("collect.dialog.log.removed", count=len(removed))
-                )
-
-            for index, step in enumerate(self.collector.steps):
-                if self._stop:
-                    reason = tr("collect.dialog.log.stopped")
-                    break
-                self._index = index
-                self._last_phase = ""
-                self.stepStarted.emit(index, step.title)
-                result = self.collector.run_step(step)
-                self.stepFinished.emit(result)
-                if result.fatal:
-                    reason = str(result.error)
-                    break
-        finally:
-            # The signal must fire even on an unexpected error: otherwise the
-            # window stays "running" forever, and there is no way to close it.
-            self.done.emit(reason)
-
-
 class CollectDialog(QDialog):
     """Find VeraCrypt, plan the collection and carry it out."""
 
@@ -213,9 +149,6 @@ class CollectDialog(QDialog):
     #: collection runs for hours, and a crash halfway must not cost everything
     #: already measured.
     pointMeasured = Signal(object)
-    #: The elevated restart has happened — the window must close, otherwise
-    #: two copies will write into one data folder.
-    relaunchRequested = Signal()
 
     def __init__(
         self,
@@ -260,13 +193,24 @@ class CollectDialog(QDialog):
         #: Whether the version found is good enough for collection: a very
         #: old one lacks switches the collection cannot run without.
         self._supported = False
-        self._thread: QThread | None = None
-        self._worker: CollectWorker | None = None
+        #: The running job's files and plan; None — nothing runs.
+        self._job: JobFiles | None = None
+        self._plan: Plan | None = None
+        #: How many of the job's events have been taken already.
+        self._seen = 0
+        #: Whether the worker has said anything yet, and when it was started:
+        #: a worker without a lock is one that has not started yet only until
+        #: it is heard from or START_GRACE runs out.
+        self._heard = False
+        self._launched = 0.0
+        #: Whether the current step is between its start and its result: the
+        #: progress file keeps the last tick of a finished step.
+        self._step_open = False
         self._measured = 0
         self._failed = 0
         self._skipped = 0
-        #: The window was asked to close mid-collection: it closes when the
-        #: step ends.
+        #: The window was asked to stop the collection and close: it closes
+        #: when the worker ends.
         self._closing = False
         #: Step weights, their phases and their running sum — the denominator
         #: and the reference points for the progress bar.
@@ -300,22 +244,23 @@ class CollectDialog(QDialog):
         #: backwards.
         self._done = 0
 
-        #: The window's clock. It runs on its own, not from progress: see
-        #: CLOCK_INTERVAL.
+        #: The window's clock, and the reading of the job's files. It runs on
+        #: its own, not from progress: see CLOCK_INTERVAL.
         self._clock = QTimer(self)
         self._clock.setInterval(CLOCK_INTERVAL)
         self._clock.timeout.connect(self._tick)
 
         #: Replaceable handlers: a modal window in the middle of the logic
-        #: cannot be closed from a test, and an elevated restart cannot be
-        #: undone.
+        #: cannot be closed from a test, and a worker started with rights
+        #: cannot be taken back.
         self.report_error = self._show_error
         self.confirm = self._ask_confirmation
+        self.ask_close = self._ask_close
         self.ask_directory = self._ask_directory
         self.find_install = find_install
-        self.is_admin = is_admin
-        self.relaunch = relaunch_as_admin
-        self.make_veracrypt = VeraCrypt
+        self.is_admin = system.is_admin
+        self.file_signer = system.file_signer
+        self.launch_worker = launch_worker
 
         # Everything except the buttons lives under scrolling. The window asks
         # for 1178 pixels of height — more than the screen has — and without
@@ -382,8 +327,6 @@ class CollectDialog(QDialog):
             button.setText(tr(title))
             button.setToolTip(tr(tip))
         self.rights_group.setTitle(tr("collect.dialog.rights.group"))
-        self.elevate_button.setText(tr("collect.dialog.elevate"))
-        self.elevate_button.setToolTip(tr("collect.dialog.elevate.tip"))
         self.progress.setToolTip(tr("collect.dialog.progress.tip"))
         self.progress_label.setToolTip(tr("collect.dialog.status.tip"))
         self.log.setToolTip(tr("collect.dialog.log.tip"))
@@ -570,10 +513,6 @@ class CollectDialog(QDialog):
         self.rights_label = QLabel()
         self.rights_label.setWordWrap(True)
         row.addWidget(self.rights_label, 1)
-
-        self.elevate_button = QPushButton()
-        self.elevate_button.clicked.connect(self._elevate)
-        row.addWidget(self.elevate_button)
         return group
 
     def _build_progress(self) -> QWidget:
@@ -689,29 +628,38 @@ class CollectDialog(QDialog):
     # --- permissions -------------------------------------------------------
 
     def _refresh_rights(self) -> None:
-        elevated = self.is_admin()
-        self.elevate_button.setVisible(not elevated)
         self.rights_label.setText(
             tr("collect.dialog.rights.admin")
-            if elevated
+            if self.is_admin()
             else tr("collect.dialog.rights.none")
         )
 
-    def _elevate(self) -> None:
-        if not self.confirm(
-            tr("collect.dialog.elevate.confirm.title"),
-            tr("collect.dialog.elevate.confirm"),
-        ):
-            return
-        if not self.relaunch(self._data_dir):
-            self.report_error(
-                tr("collect.dialog.elevate.failed.title"),
-                tr("collect.dialog.elevate.failed"),
-            )
-            return
-        # Two copies in one data folder would write over each other.
-        self.accept()
-        self.relaunchRequested.emit()
+    def _signature_trusted(self) -> bool:
+        """Whether to go on with these exe files: signed by IDRIX, or the
+        person was warned and went on all the same.
+
+        A warning, not a refusal: an own build or a new name on IDRIX's
+        certificate is not an attack. But the worker runs these files with
+        administrator rights, and the folder was chosen by a window without
+        them — whoever can write there can put any program in.
+        """
+        found = unsigned_files(self._install, self.file_signer)
+        if not found:
+            return True
+        lines = LINE_BREAK.join(
+            f"{path.name}: {signer or tr('collect.dialog.signature.nobody')}"
+            for path, signer in found
+        )
+        agreed = self.confirm(
+            tr("collect.dialog.signature.title"),
+            tr("collect.dialog.signature.text", files=lines, signer=SIGNER),
+        )
+        journal.note(
+            "VeraCrypt signature: "
+            + "; ".join(f"{path} signed by {signer or 'nobody'}" for path, signer in found)
+            + (", the person went on" if agreed else ", the person stopped")
+        )
+        return agreed
 
     # --- plan --------------------------------------------------------------
 
@@ -896,6 +844,14 @@ class CollectDialog(QDialog):
             )
             return
 
+        busy = live_jobs(self._data_dir or default_data_dir())
+        if busy:
+            journal.note(f"collection not started: job {busy[0].name} still runs")
+            self.report_error(tr("collect.dialog.busy.title"), tr("collect.dialog.busy"))
+            return
+        if not self._signature_trusted():
+            return
+
         steps = self.steps()
         ntfs, _slack = self.current_models()
         if not self.confirm(
@@ -906,6 +862,22 @@ class CollectDialog(QDialog):
                 weight=fmt_with_unit(written_bytes(steps, ntfs), UNIT_AUTO),
             ),
         ):
+            return
+
+        plan = self._make_plan(steps, ntfs)
+        job = JobFiles(plan.directory)
+        try:
+            started = self.launch_worker(plan, self.is_admin())
+        except OSError as exc:
+            journal.note_error("collection worker not started", exc)
+            started = False
+        if not started:
+            job.discard()
+            journal.note(f"collection worker not started, job {plan.job_id}")
+            self.report_error(
+                tr("collect.dialog.launch.failed.title"),
+                tr("collect.dialog.launch.failed"),
+            )
             return
 
         self._measured = 0
@@ -927,37 +899,43 @@ class CollectDialog(QDialog):
         self._skipped_weight = 0
         self._started = time.monotonic()
         self._set_phase("collect.dialog.phase.prepare")
-        self._clock.start()
         self._say(tr("collect.dialog.log.started", install=self._install.title))
         running = journal.current()
         if running is not None:
             running.context["VeraCrypt"] = self._version()
         journal.note(
-            f"collection started: {len(steps)} steps, VeraCrypt {self._install.title},"
-            f" working folder {self._workdir}"
+            f"collection worker started: job {plan.job_id}, {len(steps)} steps,"
+            f" VeraCrypt {self._install.title}, working folder {self._workdir}"
         )
 
-        collector = Collector(
-            veracrypt=self.make_veracrypt(self._install),
-            workdir=self._workdir,
-            steps=steps,
-            ntfs=ntfs,
-            free_bytes=self.free_bytes,
-        )
-        self._run_in_thread(CollectWorker(collector))
-
-    def _run_in_thread(self, worker: CollectWorker) -> None:
-        self._worker = worker
-        self._thread = QThread(self)
-        worker.moveToThread(self._thread)
-        self._thread.started.connect(worker.run)
-        worker.stepStarted.connect(self._on_step_started)
-        worker.stepFinished.connect(self._on_step_finished)
-        worker.stepProgress.connect(self._on_step_progress)
-        worker.note.connect(self._say)
-        worker.done.connect(self._on_done)
+        self._job = job
+        self._plan = plan
+        self._seen = 0
+        self._heard = False
+        self._step_open = False
+        self._launched = time.monotonic()
         self._set_running(True)
-        self._thread.start()
+        self._clock.start()
+
+    def _make_plan(self, steps: Sequence[Step], ntfs: MetadataModel) -> Plan:
+        """Everything the worker needs, from what the window knows now.
+
+        The paths are made absolute: the worker starts in the program's
+        folder, not in this one's working directory, and refuses a relative
+        path in its plan.
+        """
+        return Plan(
+            job_id=new_job_id(),
+            data_dir=Path(self._data_dir or default_data_dir()).resolve(),
+            workdir=Path(self._workdir).resolve(),
+            veracrypt_dir=Path(self._install.directory).resolve(),
+            veracrypt_version=self._version(),
+            steps=tuple(steps),
+            ntfs_points=tuple((int(volume), int(overhead)) for volume, overhead in ntfs.points),
+            ntfs_base=ntfs.base,
+            ntfs_rate=ntfs.rate,
+            language=current(),
+        )
 
     def _set_running(self, running: bool) -> None:
         """Lock everything a run is built from while it goes.
@@ -973,17 +951,82 @@ class CollectDialog(QDialog):
         )
         self.stop_button.setEnabled(running)
         self.install_button.setEnabled(not running)
-        self.elevate_button.setEnabled(not running)
         self.workdir_button.setEnabled(not running)
         self.scope_group.setEnabled(not running)
 
-    def _stop(self) -> None:
-        if self._worker is not None:
-            self._worker.stop()
-            self.stop_button.setEnabled(False)
-            self._say(tr("collect.dialog.log.stopping"))
+    def _stop(self) -> bool:
+        """Ask the worker to stop: the `cancel` file.
+
+        It is looked for between steps and inside the writing of a file set;
+        a running VeraCrypt is carried through to the end, or a mounted
+        volume and a terabyte file would be left behind.
+        """
+        if self._job is None:
+            return False
+        try:
+            self._job.request_cancel()
+        except OSError as exc:
+            journal.note_error("collection cancel not written", exc)
+            self.report_error(tr("collect.dialog.cancel.failed.title"), str(exc))
+            return False
+        self.stop_button.setEnabled(False)
+        self._say(tr("collect.dialog.log.stopping"))
+        return True
+
+    # --- reading the job -----------------------------------------------------
+
+    def _poll(self) -> bool:
+        """Take what the worker has written since the last reading. True —
+        the run ended in it.
+
+        Whether the worker lives is asked before the events are read: a
+        worker that was gone at the asking had written everything it ever
+        would, and a `done` it wrote is in this very reading.
+        """
+        job = self._job
+        if job is None:
+            return False
+        alive = job.is_alive()
+        for event in job.read_events()[self._seen:]:
+            self._seen += 1
+            self._heard = True
+            if self._take(event):
+                return True
+        found = progress_from(job.read_progress())
+        if found is not None and self._step_open and found[0] == self._index:
+            self._on_step_progress(*found)
+        if alive or not (self._heard or time.monotonic() - self._launched > START_GRACE):
+            return False
+        journal.note(f"collection worker gone without an end, job {job.directory.name}")
+        self._on_done(message("collect.dialog.log.vanished"))
+        return True
+
+    def _take(self, event: dict) -> bool:
+        """One event of the worker. True — it was the last."""
+        kind = event["event"]
+        steps = self._plan.steps if self._plan is not None else ()
+        index = event.get("index")
+        known = type(index) is int and 0 <= index < len(steps)
+        if kind == "removed":
+            count = event.get("count")
+            if type(count) is int:
+                self._say(tr("collect.dialog.log.removed", count=count))
+        elif kind == "step" and known:
+            self._on_step_started(index, steps[index].title)
+        elif kind == "result" and known:
+            try:
+                result = result_from_event(event, steps[index])
+            except ValueError as exc:
+                journal.note(f"collection result {index} damaged: {exc}")
+                return False
+            self._on_step_finished(result)
+        elif kind == "done":
+            self._on_done(error_from_json(event.get("reason", "")))
+            return True
+        return False
 
     def _on_step_started(self, index: int, title: str) -> None:
+        self._step_open = True
         self._index = index
         self._write_share = 0.0
         self._entered = -1
@@ -1001,6 +1044,8 @@ class CollectDialog(QDialog):
         self._show_progress()
 
     def _tick(self) -> None:
+        if self._poll():
+            return
         self._advance()
         self._show_progress()
 
@@ -1125,6 +1170,7 @@ class CollectDialog(QDialog):
         self.progress_label.setText(" · ".join(parts))
 
     def _on_step_finished(self, result: StepResult) -> None:
+        self._step_open = False
         index = self._index
         if index < len(self._weights):
             self._done = max(self._done, self._before[index + 1])
@@ -1187,14 +1233,18 @@ class CollectDialog(QDialog):
                 )
         return line
 
-    def _on_done(self, reason: str) -> None:
+    def _on_done(self, reason: Message | str) -> None:
+        """The worker has ended: its measurements are in the store, so the
+        events are marked as carried."""
         self._clock.stop()
+        job, self._job = self._job, None
         journal.note(
-            f"collection {'stopped: ' + reason if reason else 'finished'}:"
+            f"collection {'stopped: ' + str(reason) if reason else 'finished'}:"
             f" {self._measured} measured, {self._failed} failed,"
             f" {self._skipped} skipped"
         )
-        self._finish_thread()
+        if job is not None and not job.archive():
+            journal.note(f"collection events not marked as carried, job {job.directory.name}")
         self._set_running(False)
         self._phase = self._detail = ""
         self.progress_label.setText("")
@@ -1218,14 +1268,6 @@ class CollectDialog(QDialog):
         if self._closing:
             super().reject()
 
-    def _finish_thread(self) -> None:
-        """Close the thread. Called once run() has returned; does not wait."""
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait()
-            self._thread = None
-        self._worker = None
-
     def _version(self) -> str:
         version = self._install.version if self._install else ""
         return version or UNREAD_VERSION
@@ -1236,27 +1278,37 @@ class CollectDialog(QDialog):
     # --- housekeeping ------------------------------------------------------
 
     def running(self) -> bool:
-        return self._thread is not None
+        return self._job is not None
 
     def reject(self) -> None:
-        """Closing mid-collection does not cut the current step; it waits.
+        """Closing mid-collection asks what to do with the worker.
 
-        Without blocking the window: closing is put off until the step ends.
-        Cutting VeraCrypt off halfway would leave a mounted volume and a
-        terabyte file, and waiting with a blocking wait() would freeze the
-        window for minutes.
+        Stop: the worker is asked to stop, and the window closes when it has
+        — cutting VeraCrypt off halfway would leave a mounted volume and a
+        terabyte file. In the background: the window closes now and the
+        worker goes on; what it measures is carried into the store at the
+        window's next start. Or the window stays.
         """
         if self.running():
-            if not self.confirm(
-                tr("collect.dialog.close.confirm.title"),
-                tr("collect.dialog.close.confirm"),
-            ):
-                return
-            self._closing = True
-            self._stop()
-            self.close_button.setEnabled(False)
+            # Asked again after Stop too: a full format can take minutes,
+            # and leaving it to the background must stay possible.
+            choice = self.ask_close()
+            if choice == CLOSE_STOP:
+                if self._closing or self._stop():
+                    self._closing = True
+                    self.close_button.setEnabled(False)
+            elif choice == CLOSE_BACKGROUND:
+                self._leave()
+                super().reject()
             return
         super().reject()
+
+    def _leave(self) -> None:
+        """Stop following the job and let the worker run on alone."""
+        self._clock.stop()
+        job, self._job = self._job, None
+        if job is not None:
+            journal.note(f"collection left to run in the background, job {job.directory.name}")
 
     def _stored(self, key: str) -> str:
         if self._settings is None:
@@ -1279,3 +1331,26 @@ class CollectDialog(QDialog):
 
     def _ask_confirmation(self, title: str, text: str) -> bool:
         return QMessageBox.question(self, title, text) == QMessageBox.Yes
+
+    def _ask_close(self) -> str | None:
+        """Stop, leave in the background, or stay: None."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle(tr("collect.dialog.close.confirm.title"))
+        box.setText(tr("collect.dialog.close.confirm"))
+        # Our own captions with roles, not standard buttons: see CLAUDE.md on
+        # button boxes and a language switch.
+        stop = box.addButton(tr("collect.dialog.close.stop"), QMessageBox.AcceptRole)
+        background = box.addButton(
+            tr("collect.dialog.close.background"), QMessageBox.ActionRole
+        )
+        stay = box.addButton(tr("collect.dialog.close.stay"), QMessageBox.RejectRole)
+        box.setDefaultButton(stay)
+        box.setEscapeButton(stay)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is stop:
+            return CLOSE_STOP
+        if clicked is background:
+            return CLOSE_BACKGROUND
+        return None

@@ -1,8 +1,9 @@
 """Calls into the operating system, behind one interface.
 
 Everything the program asks of the OS by hand — a volume's cluster size and
-filesystem, the mounted drives, an exe's version, administrator rights, an
-elevated launch, the UI language, showing a file in Explorer — lives here
+filesystem, the mounted drives, an exe's version and who signed it,
+administrator rights, an elevated launch, the UI language, showing a file in
+Explorer — lives here
 and only here. The modules above call these functions and never `ctypes`
 themselves; that is what lets
 the suite import them, and some day run, on a machine that is not Windows.
@@ -30,6 +31,7 @@ IS_WINDOWS = sys.platform == "win32"
 if IS_WINDOWS:
     from .windows import (
         cluster_size,
+        file_signer,
         file_version,
         hold_file,
         is_admin,
@@ -46,6 +48,7 @@ if IS_WINDOWS:
 else:
     from .posix import (
         cluster_size,
+        file_signer,
         file_version,
         hold_file,
         is_admin,
@@ -63,6 +66,7 @@ else:
 __all__ = [
     "IS_WINDOWS",
     "cluster_size",
+    "file_signer",
     "file_version",
     "hold_file",
     "is_admin",

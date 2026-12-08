@@ -15,7 +15,14 @@ from pathlib import Path
 from unittest import mock
 
 from containerhelper import jobs, journal
-from containerhelper.collect import SELF_CHECK_MIB, Measurement, Step, StepResult
+from containerhelper.collect import (
+    PHASE_WRITE,
+    SELF_CHECK_MIB,
+    Measurement,
+    Progress,
+    Step,
+    StepResult,
+)
 from containerhelper.fileset import fileset_by_key
 from containerhelper.i18n import Message, message, message_n, set_language, text_of
 from containerhelper.jobs import (
@@ -30,7 +37,9 @@ from containerhelper.jobs import (
     Plan,
     PlanError,
     Runner,
+    launch_worker,
     plan_from_arguments,
+    progress_from,
     result_event,
     result_from_event,
     worker_arguments,
@@ -334,6 +343,56 @@ class FilesTests(unittest.TestCase):
         self.files.request_cancel()
         self.assertTrue(self.files.cancel_requested())
 
+    def test_carried_events_are_renamed(self):
+        self.files.append({"event": "done", "reason": ""})
+        self.assertTrue(self.files.archive())
+        self.assertFalse(self.files.events.exists())
+        self.assertEqual(self.files.done.read_text(encoding="utf-8").count("done"), 1)
+
+    def test_renaming_is_retried_while_the_file_is_held(self):
+        """An antivirus scanning the fresh file holds it for a moment."""
+        self.files.append({"event": "done", "reason": ""})
+        real = os.replace
+        refusals = iter([PermissionError("held"), PermissionError("held")])
+
+        def replace(source, target):
+            refusal = next(refusals, None)
+            if refusal is not None:
+                raise refusal
+            real(source, target)
+
+        with mock.patch("containerhelper.jobs.os.replace", side_effect=replace):
+            self.assertTrue(self.files.archive())
+        self.assertTrue(self.files.done.exists())
+
+    def test_no_events_to_rename_is_false(self):
+        self.assertFalse(self.files.archive())
+
+    def test_a_job_never_started_is_discarded_whole(self):
+        (self.files.directory / "plan.json").write_text("{}", encoding="utf-8")
+        self.files.discard()
+        self.assertFalse(self.files.directory.exists())
+
+    def test_progress_comes_back_with_its_step(self):
+        index, progress = progress_from(
+            {"index": 2, "phase": PHASE_WRITE, "files_done": 1, "files_total": 4,
+             "bytes_done": 10, "bytes_total": 40}
+        )
+        self.assertEqual(index, 2)
+        self.assertEqual(progress, Progress(PHASE_WRITE, 1, 4, 10, 40))
+
+    def test_progress_that_is_not_the_workers_is_none(self):
+        for data in (
+            None,
+            {},
+            {"index": 0, "phase": "rm -rf"},
+            {"index": -1, "phase": PHASE_WRITE},
+            {"index": 0, "phase": PHASE_WRITE, "bytes_done": 1.5},
+            {"index": True, "phase": PHASE_WRITE},
+        ):
+            with self.subTest(data=data):
+                self.assertIsNone(progress_from(data))
+
     def test_a_job_without_a_worker_is_not_alive(self):
         self.assertFalse(self.files.is_alive())
         handle = self.files.hold()
@@ -342,6 +401,44 @@ class FilesTests(unittest.TestCase):
         finally:
             jobs.system.release_file(handle)
         self.assertFalse(self.files.is_alive())
+
+
+class LaunchTests(unittest.TestCase):
+    """The worker is started once, with rights; the window keeps none."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.plan = sample_plan(Path(self._dir.name).resolve())
+
+    def test_without_rights_it_goes_through_one_prompt(self):
+        with mock.patch.object(jobs.system, "launch_elevated", return_value=True) as call:
+            self.assertTrue(launch_worker(self.plan, window_is_admin=False))
+        executable, arguments, _workdir = call.call_args.args
+        self.assertEqual(executable, sys.executable)
+        self.assertEqual(plan_from_arguments(arguments), self.plan)
+
+    def test_a_declined_prompt_is_false(self):
+        with mock.patch.object(jobs.system, "launch_elevated", return_value=False):
+            self.assertFalse(launch_worker(self.plan, window_is_admin=False))
+
+    def test_with_rights_it_is_a_plain_child_without_a_window(self):
+        with (
+            mock.patch.object(jobs.system, "launch_elevated") as elevated,
+            mock.patch.object(jobs.subprocess, "Popen") as popen,
+        ):
+            self.assertTrue(launch_worker(self.plan, window_is_admin=True))
+        elevated.assert_not_called()
+        command = popen.call_args.args[0]
+        self.assertEqual(command[0], sys.executable)
+        self.assertEqual(plan_from_arguments(command[1:]), self.plan)
+        options = popen.call_args.kwargs
+        for name, value in jobs.system.no_window_options().items():
+            self.assertEqual(options[name], value)
+
+    def test_a_child_that_cannot_start_is_false(self):
+        with mock.patch.object(jobs.subprocess, "Popen", side_effect=OSError("no")):
+            self.assertFalse(launch_worker(self.plan, window_is_admin=True))
 
 
 class RunnerTests(unittest.TestCase):

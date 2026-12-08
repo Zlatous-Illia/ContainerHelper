@@ -42,6 +42,11 @@ def is_admin() -> bool:
     return False
 
 
+def file_signer(path: Path) -> str | None:
+    """None: there is no Authenticode here to ask, so nothing to check."""
+    return None
+
+
 def launch_elevated(executable: str, arguments: list[str], workdir: Path) -> bool:
     return False
 
