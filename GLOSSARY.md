@@ -117,6 +117,9 @@ its English term.
 | exit code | «код возврата» | Means nothing under `/silent`. |
 | phase clock | «часы фазы» | |
 | cost of a file set | «цена набора» | |
+| collection worker | «исполнитель» | `jobs.py`: the program started with `--worker collect`, with rights, no window. |
+| job; job folder | «задание»; «папка задания» | One run of the worker; `data\jobs\<id>\`. |
+| event (of a job) | «событие» | A line of `events.jsonl`. |
 
 ## Charts
 

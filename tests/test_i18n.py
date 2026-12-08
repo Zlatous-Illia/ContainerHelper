@@ -23,7 +23,10 @@ from containerhelper.i18n import (
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = sorted((ROOT / "containerhelper").rglob("*.py"))
 
-TRANSLATORS = {"tr", "tr_n"}
+TRANSLATORS = {"tr", "tr_n", "message", "message_n"}
+
+#: The ones whose key is a dict of plural forms.
+PLURAL = {"tr_n", "message_n"}
 
 #: A string constant shaped like a key: dotted lower-case segments.
 KEY_SHAPE = re.compile(r"[a-z_]+(\.[a-z0-9_]+)+")
@@ -219,7 +222,7 @@ class SourceKeyTests(unittest.TestCase):
                 continue
             elif first.value not in reference:
                 found.append(f"{path}:{call.lineno}: {first.value} not in {REFERENCE}.json")
-            elif isinstance(reference[first.value], dict) != (name == "tr_n"):
+            elif isinstance(reference[first.value], dict) != (name in PLURAL):
                 found.append(f"{path}:{call.lineno}: {name} on {first.value}")
         self.assertEqual(found, [], "\n" + "\n".join(found))
 

@@ -198,7 +198,7 @@ class CollectWorker(QObject):
                 result = self.collector.run_step(step)
                 self.stepFinished.emit(result)
                 if result.fatal:
-                    reason = result.error
+                    reason = str(result.error)
                     break
         finally:
             # The signal must fire even on an unexpected error: otherwise the

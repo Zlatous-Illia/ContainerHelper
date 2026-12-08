@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 from . import journal, system
-from .i18n import tr, tr_n
+from .i18n import Message, message, message_n, tr
 from .sizes import (
     cluster_size,
     mounted_drives,
@@ -143,7 +143,12 @@ LETTERS = tuple(reversed(string.ascii_uppercase[3:]))
 
 
 class VeraCryptError(Exception):
-    """The operation failed. The text is fit to show to the user."""
+    """The operation failed. `str()` is fit to show to the user.
+
+    It carries a Message, not the text: the collection worker hands the
+    error to a window that may speak another language by the time it shows
+    it.
+    """
 
 
 @dataclass(frozen=True)
@@ -412,7 +417,7 @@ def run_command(command: Sequence[str], timeout: int) -> int:
         completed = subprocess.run(list(command), **options)  # type: ignore[arg-type]
     except subprocess.TimeoutExpired as exc:
         raise VeraCryptError(
-            tr(
+            message(
                 "veracrypt.run.timeout",
                 program=Path(command[0]).name,
                 timeout=timeout,
@@ -420,7 +425,7 @@ def run_command(command: Sequence[str], timeout: int) -> int:
         ) from exc
     except OSError as exc:
         raise VeraCryptError(
-            tr("veracrypt.run.failed", program=command[0], error=exc)
+            message("veracrypt.run.failed", program=str(command[0]), error=str(exc))
         ) from exc
     return completed.returncode
 
@@ -485,11 +490,11 @@ class VeraCrypt:
         actual = path.stat().st_size if path.exists() else None
         if actual is None:
             raise VeraCryptError(
-                tr("veracrypt.create.missing", name=path.name, code=code)
+                message("veracrypt.create.missing", name=path.name, code=code)
             )
         if actual != size_bytes:
             raise VeraCryptError(
-                tr(
+                message(
                     "veracrypt.create.size",
                     name=path.name,
                     actual=actual,
@@ -504,7 +509,7 @@ class VeraCrypt:
         self._await_letter(
             letter,
             present=True,
-            message=tr(
+            failure=message(
                 "veracrypt.mount.timeout",
                 letter=letter,
                 timeout=f"{LETTER_TIMEOUT:g}",
@@ -544,7 +549,9 @@ class VeraCrypt:
             if self._letter_gone(letter, UNMOUNT_GRACE):
                 return
         raise VeraCryptError(
-            tr_n("veracrypt.unmount.failed", UNMOUNT_ATTEMPTS, letter=letter, code=code)
+            message_n(
+                "veracrypt.unmount.failed", UNMOUNT_ATTEMPTS, letter=letter, code=code
+            )
         )
 
     def unmount_quietly(self, letter: str) -> bool:
@@ -570,19 +577,19 @@ class VeraCrypt:
         for letter in LETTERS:
             if f"{letter}:" not in taken:
                 return letter
-        raise VeraCryptError(tr("veracrypt.letters.none"))
+        raise VeraCryptError(message("veracrypt.letters.none"))
 
     def _taken(self) -> set[str]:
         return {item.upper().rstrip("\\/") for item in self.volumes.drives()}
 
-    def _await_letter(self, letter: str, present: bool, message: str) -> None:
+    def _await_letter(self, letter: str, present: bool, failure: Message) -> None:
         """Wait for the letter to appear or vanish. By polling, not by code."""
         waited = 0.0
         while True:
             if (f"{letter}:" in self._taken()) == present:
                 return
             if waited >= LETTER_TIMEOUT:
-                raise VeraCryptError(message)
+                raise VeraCryptError(failure)
             self.pause(POLL_SECONDS)
             waited += POLL_SECONDS
 

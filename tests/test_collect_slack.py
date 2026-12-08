@@ -463,7 +463,7 @@ class CollectorSpaceTests(Fixture):
         self.assertTrue(result.skipped)
         self.assertFalse(result.fatal)
         self.assertIsNone(result.measurement)
-        self.assertIn("не хватает места", result.error)
+        self.assertIn("не хватает места", str(result.error))
 
     def test_the_skip_says_how_much_was_needed(self):
         step = Step(1024, fileset=FAT_SET)
@@ -498,7 +498,7 @@ class CollectorSpaceTests(Fixture):
         collector = self.collector([step], free=lambda: 64 * GIB)
         collector.should_stop = lambda: True
         result = collector.run_step(step)
-        self.assertIn("остановлено", result.error)
+        self.assertIn("остановлено", str(result.error))
         self.assertIsNone(result.measurement)
         self.assertFalse(result.fatal)
         self.assertEqual(self.containers(), [])

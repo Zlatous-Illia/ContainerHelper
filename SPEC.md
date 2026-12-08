@@ -1218,6 +1218,66 @@ a second collection could start on top of the running one. A new working
 folder mid-run would also move the disk that the running collection's space
 guard reads.
 
+### Collection worker
+
+Rights cannot be dropped once taken, and only the collection needs them. So
+the collection is to run in a process of its own: the same program with
+`--worker collect` and the plan in its arguments, started through one UAC
+prompt, while the window stays without rights. A window that already has
+rights starts it without a prompt. The worker has no window; it is told
+apart in `__main__` before Qt is imported, and it writes its own log into
+the same `data\logs\` (see "Log").
+
+The dialog does not start it yet: until it does, the steps run in a thread of
+the window and the elevated restart below stays.
+
+**The plan in the arguments, not in a file.** A file can be replaced between
+the UAC prompt and the reading, and the worker runs with rights. The plan is
+compact JSON in base64: the job id, the data folder, the working folder, the
+VeraCrypt folder and version, the window's language, the cluster, the
+metadata model's points and coefficients (the worker sizes each step's space
+by the window's model, not the factory one) and the steps as arrays. A full
+plan is about 4 000 characters. Past `PLAN_ARGUMENT_LIMIT` it goes as the
+`plan.json` file all the same, with its SHA-256 in the arguments: a file that
+does not match is refused. The worker checks every field — absolute paths, a
+job id of the one shape the window makes (nothing that leads out of
+`data\jobs\`, no device name such as `NUL`), known file sets, whole
+numbers where numbers are, no `NaN` — and refuses a plan it cannot vouch for rather than guess.
+
+**Files, not a socket.** Each job has `data\jobs\<id>\`:
+
+| File | Who writes | What |
+|---|---|---|
+| `lock` | worker | Held open without sharing for the worker's whole life. Windows closes it when the process dies, however it dies, so "cannot be opened" means "the worker lives" — no PID, which Windows reuses, no heartbeat, which a long VeraCrypt call would stop. The window's check holds the file for a moment too, so the worker tries for a second before it gives up; a second worker on the same job then exits. |
+| `events.jsonl` | worker | A JSON line per event — `start`, `removed`, `step`, `result`, `done` — flushed to disk before the next step. A result carries the measurement's fields. |
+| `progress.json` | worker | The step and its phase, replaced whole at most ten times a second. |
+| `cancel` | window | Looked for between steps and, at most ten times a second, inside the writing of a file set — where the stop flag was looked at. The only way from the window into the worker, and there is nothing in it to forge. |
+| `plan.json` | window | The plan, so that a window started after this one died knows the steps behind the events. |
+
+A file outlives either side: a window that closes or dies mid-collection
+finds the job at its next start.
+
+**Keys and numbers, not text.** An error crosses into the window as a
+catalog key and its parameters (`i18n.Message`), and the window shows it in
+the language of the moment: the window switches language on the fly and may
+speak another one than the worker started with. An OS error's own text has
+no key behind it and travels as it is. The worker's log quotes errors in the
+window's language at the start, as the person was shown them.
+
+**The progress file is replaced, and the replacing retried.** The window
+holds the file open for a moment while reading it, and Windows refuses to
+replace an open file: the worker tries a few times, and a tick lost after
+that is no loss — the next comes a tenth of a second later.
+
+**Only the window writes `Records.json` and `Calibration.json`.** The
+worker writes events; the window carries the measurements into the store
+and, once saved, renames `events.jsonl` to `events.done`. Two processes
+writing one store would write over each other.
+
+An unexpected error in the worker still ends the events with `done`, its
+reason the error's text: otherwise the window would wait for an end that
+never comes.
+
 ### Automatic collection of copy slack
 
 The same engine can create and mount a container — what remained was to teach
@@ -2621,8 +2681,8 @@ and whether a chart has enough width in the grid on a real screen.
   off Windows before the layer; it is there so that the modules import on
   Linux and macOS, and the steps for those systems fill it in. `ctypes` above
   the layer in the package fails the suite. The elevated launch takes any program, not only
-  "ourselves again": the elevated worker of the automatic collection is
-  planned to go through the same call. The guard covers the package; the
+  "ourselves again": the collection worker (see "Collection worker") goes
+  through the same call. The guard covers the package; the
   tests keep their one `ctypes` call (a hidden file) behind `IS_WINDOWS`.
 - CI: GitHub Actions runs the whole suite on `windows-latest` with Python 3.12
   for every pull request and every push to `main` (`.github/workflows/tests.yml`). Windows

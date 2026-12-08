@@ -192,6 +192,57 @@ class WindowsTests(unittest.TestCase):
         )
 
 
+class HeldFileTests(unittest.TestCase):
+    """The worker's sign of life, on the side this machine runs.
+
+    Checked in one process: an unshared open (Windows) and `flock` (POSIX)
+    both refuse a second open of the same file from the same process too,
+    so the window's question can be asked without a second process. Across
+    a rights boundary — an elevated worker, a window without rights — it is
+    a live check.
+    """
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.path = Path(self._dir.name) / "lock"
+
+    def tearDown(self):
+        self._dir.cleanup()
+
+    def test_a_held_file_is_held(self):
+        handle = system.hold_file(self.path)
+        self.assertIsNotNone(handle)
+        try:
+            self.assertTrue(self.path.exists())
+            self.assertTrue(system.is_held(self.path))
+        finally:
+            system.release_file(handle)
+
+    def test_a_released_file_is_not_held(self):
+        """What the death of the worker looks like: the OS closed its handle."""
+        system.release_file(system.hold_file(self.path))
+        self.assertTrue(self.path.exists())
+        self.assertFalse(system.is_held(self.path))
+
+    def test_no_file_is_not_held(self):
+        """A worker that never started must not pass for a live one."""
+        self.assertFalse(system.is_held(self.path))
+
+    def test_a_held_file_cannot_be_held_twice(self):
+        """Two workers on one job would write over each other's events."""
+        handle = system.hold_file(self.path)
+        try:
+            self.assertIsNone(system.hold_file(self.path))
+        finally:
+            system.release_file(handle)
+
+    def test_a_missing_folder_is_no_handle(self):
+        self.assertIsNone(system.hold_file(self.path.parent / "absent" / "lock"))
+
+    def test_releasing_nothing_is_harmless(self):
+        system.release_file(None)
+
+
 class ElevationTests(unittest.TestCase):
     def test_relaunch_passes_itself_and_the_data_folder(self):
         data = Path(r"C:\Portable Data")

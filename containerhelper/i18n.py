@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import string
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 from . import system
@@ -180,6 +181,96 @@ def tr_n(key: str, count: int, **params) -> str:
             if isinstance(text, str):
                 return _fill(text, params)
     return key
+
+
+@dataclass(frozen=True)
+class Message:
+    """A text to be shown later: its key and parameters, not the words.
+
+    For text that crosses a process or outlives a language switch: the
+    collection worker writes its errors to a file the window reads, and the
+    window may have changed language since — or speak another one than the
+    worker started with. `str()` translates in the language of the moment.
+
+    A parameter is an int, a string the catalog does not translate (a path,
+    a number already formatted, an OS error's own text) or another Message:
+    a file set's title is a key of its own.
+    """
+
+    key: str
+    params: dict = field(default_factory=dict)
+    #: The number the plural form agrees with; None for a plain key.
+    count: int | None = None
+
+    def __str__(self) -> str:
+        params = {
+            name: str(value) if isinstance(value, Message) else value
+            for name, value in self.params.items()
+        }
+        if self.count is None:
+            return tr(self.key, **params)
+        return tr_n(self.key, self.count, **params)
+
+    def to_json(self) -> dict:
+        data: dict = {
+            "key": self.key,
+            "params": {
+                name: value.to_json() if isinstance(value, Message) else value
+                for name, value in self.params.items()
+            },
+        }
+        if self.count is not None:
+            data["count"] = self.count
+        return data
+
+    @classmethod
+    def from_json(cls, data) -> "Message":
+        """The inverse of `to_json`; ValueError on anything else."""
+        if not isinstance(data, dict) or not isinstance(data.get("key"), str):
+            raise ValueError("not a message")
+        raw = data.get("params", {})
+        count = data.get("count")
+        if not isinstance(raw, dict) or not (
+            count is None or (isinstance(count, int) and not isinstance(count, bool))
+        ):
+            raise ValueError("not a message")
+        params = {}
+        for name, value in raw.items():
+            if isinstance(value, dict):
+                value = cls.from_json(value)
+            elif isinstance(value, bool) or not isinstance(value, (int, str)):
+                raise ValueError("not a message parameter")
+            params[name] = value
+        return cls(data["key"], params, count)
+
+
+def _portable(params: dict) -> dict:
+    """The parameters, refused at once if one would not survive JSON: found
+    later, inside the worker, it would lose the step's result."""
+    for name, value in params.items():
+        if isinstance(value, bool) or not isinstance(value, (int, str, Message)):
+            raise TypeError(f"message parameter {name} is {type(value).__name__}")
+    return params
+
+
+def message(key: str, /, **params) -> Message:
+    """`tr` put off until shown."""
+    return Message(key, _portable(params))
+
+
+def message_n(key: str, count: int, /, **params) -> Message:
+    """`tr_n` put off until shown."""
+    return Message(key, _portable(params), count)
+
+
+def text_of(error: BaseException) -> "Message | str":
+    """What an exception says: its Message if it carries one, else its text.
+
+    An OS error's text comes from Windows in the language Windows speaks;
+    there is no key to keep, and it travels as it is.
+    """
+    first = error.args[0] if error.args else None
+    return first if isinstance(first, Message) else str(error)
 
 
 def placeholders(text: str) -> set[str]:

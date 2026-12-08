@@ -220,3 +220,78 @@ def no_window_options() -> dict[str, object]:
     self-check and the file sets — would blink a console on the screen.
     """
     return {"creationflags": subprocess.CREATE_NO_WINDOW}
+
+
+# --- a file held open as a sign of life ------------------------------------
+#
+# The collection worker holds its `lock` file open with no sharing for its
+# whole life; Windows closes the handle when the process dies, however it
+# dies. Another process that cannot open the file knows the worker lives —
+# without a PID, which Windows hands to the next process, and without a
+# heartbeat, which a busy VeraCrypt call would stop.
+
+GENERIC_READ = 0x80000000
+GENERIC_WRITE = 0x40000000
+OPEN_EXISTING = 3
+OPEN_ALWAYS = 4
+FILE_ATTRIBUTE_NORMAL = 0x80
+ERROR_SHARING_VIOLATION = 32
+INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
+
+def _kernel32():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    return kernel32
+
+
+def _open_unshared(path: Path, access: int, disposition: int) -> tuple[int | None, int]:
+    """CreateFileW with no sharing: the handle, or None and the error."""
+    try:
+        kernel32 = _kernel32()
+        handle = kernel32.CreateFileW(
+            str(path), access, 0, None, disposition, FILE_ATTRIBUTE_NORMAL, None
+        )
+    except (OSError, AttributeError):
+        return None, 0
+    if handle is None or handle == INVALID_HANDLE_VALUE:
+        return None, ctypes.get_last_error()
+    return handle, 0
+
+
+def hold_file(path: Path) -> int | None:
+    """Open the file, creating it, so that nobody else can open it."""
+    handle, _error = _open_unshared(path, GENERIC_READ | GENERIC_WRITE, OPEN_ALWAYS)
+    return handle
+
+
+def release_file(handle: int | None) -> None:
+    if handle is not None:
+        try:
+            _kernel32().CloseHandle(handle)
+        except (OSError, AttributeError):
+            pass
+
+
+def is_held(path: Path) -> bool:
+    """Whether some process holds the file open: it refuses to share it.
+
+    Any other failure — no file, no access — is "not held": a dead worker's
+    file must not pass for a live one.
+    """
+    handle, error = _open_unshared(path, GENERIC_READ, OPEN_EXISTING)
+    if handle is not None:
+        release_file(handle)
+        return False
+    return error == ERROR_SHARING_VIOLATION
